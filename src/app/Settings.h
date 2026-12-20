@@ -1,0 +1,59 @@
+// Everything the app remembers between runs, saved as JSON in the app data folder. (The channels and their videos
+// are kept apart, in channels.json.)
+#pragma once
+
+#include "core/Library.h"
+
+#include <QByteArray>
+#include <QString>
+#include <QStringList>
+
+struct Settings {
+    // View options (View > Reset View Options)
+    QString theme = QStringLiteral("dark");
+    QStringList foldedCards;
+    bool detailedLog = false;
+    bool alwaysOnTop = false;
+    bool showThumbnails = true;          // the hovered video's picture beside the list
+    int windowOpacity = 100;             // %
+    QString dataUnit = QStringLiteral("auto");    // auto, MB, GB
+    QString speedUnit = QStringLiteral("auto");   // auto, MB/s, Mbit/s
+    QStringList showKinds = {QStringLiteral("video"), QStringLiteral("short"), QStringLiteral("stream")};
+    QString uploadedRange = QStringLiteral("any");   // any, week, month, year
+    QByteArray geometry;
+    QByteArray tableState;
+    QString selectedChannel;
+
+    // Library (Settings window)
+    QString layout = QStringLiteral("shows");    // shows, flat (core::naming)
+    bool writeNfo = true;                // Jellyfin info files (.nfo) beside each video
+    bool saveArt = true;                 // thumbnails, channel poster and background
+    bool embedChapters = true;
+    bool embedSubtitles = false;         // inside the video file instead of beside it
+
+    // New channels start with these (Settings window)
+    core::ChannelOptions defaults;
+    QString startWith = QStringLiteral("all");   // all, newest10, newest50, none: what's chosen when a channel is added
+
+    // Downloads (Settings window)
+    int parallel = 2;
+    int limitMBps = 0;                   // 0: no limit
+    int pauseSeconds = 3;                // between two videos of the same channel
+    int retries = 3;
+    bool autoCheck = false;              // check every channel while the app is open
+    int autoCheckHours = 6;
+    QString afterDownload = QStringLiteral("nothing");   // nothing, quit, sleep, shutdown
+
+    // Jellyfin server (Settings window; the API key lives in the system's credential store)
+    bool jellyfinRefresh = false;
+    QString jellyfinUrl = QStringLiteral("http://localhost:8096");
+
+    // YouTube sign-in and tools (Settings window)
+    QString cookiesBrowser = QStringLiteral("none");   // none, firefox, chrome, edge, brave, vivaldi, opera
+    bool autoUpdateTools = true;
+
+    bool load(const QString& path);
+    bool save(const QString& path) const;
+    void resetView();
+    void resetOptions();                 // everything the Settings window holds
+};

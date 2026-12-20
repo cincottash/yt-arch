@@ -1,0 +1,152 @@
+#include "Settings.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+namespace {
+
+// One table drives load and save, so the two never disagree. Unknown keys in the file are ignored and missing
+// keys keep their defaults, so old or newer settings files never stop the app from starting.
+template <typename F>
+void fields(Settings& s, F&& f)
+{
+    f("theme", s.theme);
+    f("folded_cards", s.foldedCards);
+    f("detailed_log", s.detailedLog);
+    f("always_on_top", s.alwaysOnTop);
+    f("show_thumbnails", s.showThumbnails);
+    f("window_opacity", s.windowOpacity);
+    f("data_unit", s.dataUnit);
+    f("speed_unit", s.speedUnit);
+    f("show_kinds", s.showKinds);
+    f("uploaded_range", s.uploadedRange);
+    f("geometry", s.geometry);
+    f("table_state", s.tableState);
+    f("selected_channel", s.selectedChannel);
+    f("layout", s.layout);
+    f("write_nfo", s.writeNfo);
+    f("save_art", s.saveArt);
+    f("embed_chapters", s.embedChapters);
+    f("embed_subtitles", s.embedSubtitles);
+    f("start_with", s.startWith);
+    f("parallel", s.parallel);
+    f("limit_mbps", s.limitMBps);
+    f("pause_seconds", s.pauseSeconds);
+    f("retries", s.retries);
+    f("auto_check", s.autoCheck);
+    f("auto_check_hours", s.autoCheckHours);
+    f("after_download", s.afterDownload);
+    f("jellyfin_refresh", s.jellyfinRefresh);
+    f("jellyfin_url", s.jellyfinUrl);
+    f("cookies_browser", s.cookiesBrowser);
+    f("auto_update_tools", s.autoUpdateTools);
+}
+
+void get(const QJsonObject& o, const char* k, QString& v) { if (o.value(QLatin1String(k)).isString()) v = o.value(QLatin1String(k)).toString(); }
+void get(const QJsonObject& o, const char* k, bool& v) { if (o.value(QLatin1String(k)).isBool()) v = o.value(QLatin1String(k)).toBool(); }
+void get(const QJsonObject& o, const char* k, int& v) { if (o.value(QLatin1String(k)).isDouble()) v = o.value(QLatin1String(k)).toInt(); }
+void get(const QJsonObject& o, const char* k, QByteArray& v)
+{
+    if (o.value(QLatin1String(k)).isString()) v = QByteArray::fromBase64(o.value(QLatin1String(k)).toString().toLatin1());
+}
+void get(const QJsonObject& o, const char* k, QStringList& v)
+{
+    if (!o.value(QLatin1String(k)).isArray()) return;
+    v.clear();
+    for (const QJsonValue& x : o.value(QLatin1String(k)).toArray()) v << x.toString();
+}
+
+void put(QJsonObject& o, const char* k, const QString& v) { o[QLatin1String(k)] = v; }
+void put(QJsonObject& o, const char* k, bool v) { o[QLatin1String(k)] = v; }
+void put(QJsonObject& o, const char* k, int v) { o[QLatin1String(k)] = v; }
+void put(QJsonObject& o, const char* k, const QByteArray& v) { o[QLatin1String(k)] = QString::fromLatin1(v.toBase64()); }
+void put(QJsonObject& o, const char* k, const QStringList& v) { o[QLatin1String(k)] = QJsonArray::fromStringList(v); }
+
+template <typename T>
+void pick(T& v, std::initializer_list<T> allowed, const T& fallback)
+{
+    for (const T& a : allowed)
+        if (v == a) return;
+    v = fallback;
+}
+
+}  // namespace
+
+bool Settings::load(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    fields(*this, [&](const char* k, auto& v) { get(o, k, v); });
+    defaults = core::ChannelOptions::fromJson(o.value(QLatin1String("channel_defaults")).toObject(), core::ChannelOptions());
+    // Keep values sane even if the file was edited by hand.
+    const Settings d;
+    windowOpacity = qBound(30, windowOpacity, 100);
+    parallel = qBound(1, parallel, 4);
+    limitMBps = qBound(0, limitMBps, 1000);
+    pauseSeconds = qBound(0, pauseSeconds, 600);
+    retries = qBound(0, retries, 10);
+    autoCheckHours = qBound(1, autoCheckHours, 168);
+    pick(dataUnit, {QStringLiteral("auto"), QStringLiteral("MB"), QStringLiteral("GB")}, d.dataUnit);
+    pick(speedUnit, {QStringLiteral("auto"), QStringLiteral("MB/s"), QStringLiteral("Mbit/s")}, d.speedUnit);
+    pick(uploadedRange, {QStringLiteral("any"), QStringLiteral("week"), QStringLiteral("month"), QStringLiteral("year")}, d.uploadedRange);
+    pick(layout, {QStringLiteral("shows"), QStringLiteral("flat")}, d.layout);
+    pick(startWith, {QStringLiteral("all"), QStringLiteral("newest10"), QStringLiteral("newest50"), QStringLiteral("none")}, d.startWith);
+    pick(afterDownload, {QStringLiteral("nothing"), QStringLiteral("quit"), QStringLiteral("sleep"), QStringLiteral("shutdown")}, d.afterDownload);
+    return true;
+}
+
+bool Settings::save(const QString& path) const
+{
+    QJsonObject o;
+    fields(const_cast<Settings&>(*this), [&](const char* k, auto& v) { put(o, k, v); });
+    o[QLatin1String("channel_defaults")] = defaults.toJson();
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+    return f.commit();
+}
+
+void Settings::resetView()
+{
+    const Settings d;
+    theme = d.theme;
+    foldedCards = d.foldedCards;
+    detailedLog = d.detailedLog;
+    alwaysOnTop = d.alwaysOnTop;
+    showThumbnails = d.showThumbnails;
+    windowOpacity = d.windowOpacity;
+    dataUnit = d.dataUnit;
+    speedUnit = d.speedUnit;
+    showKinds = d.showKinds;
+    uploadedRange = d.uploadedRange;
+    tableState.clear();
+}
+
+void Settings::resetOptions()
+{
+    const Settings d;
+    layout = d.layout;
+    writeNfo = d.writeNfo;
+    saveArt = d.saveArt;
+    embedChapters = d.embedChapters;
+    embedSubtitles = d.embedSubtitles;
+    const QString keepFolder = defaults.folder;   // the library folder is the user's own choice: kept
+    defaults = d.defaults;
+    defaults.folder = keepFolder;
+    startWith = d.startWith;
+    parallel = d.parallel;
+    limitMBps = d.limitMBps;
+    pauseSeconds = d.pauseSeconds;
+    retries = d.retries;
+    autoCheck = d.autoCheck;
+    autoCheckHours = d.autoCheckHours;
+    afterDownload = d.afterDownload;
+    jellyfinRefresh = d.jellyfinRefresh;
+    jellyfinUrl = d.jellyfinUrl;
+    cookiesBrowser = d.cookiesBrowser;
+    autoUpdateTools = d.autoUpdateTools;
+}

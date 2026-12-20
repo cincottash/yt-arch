@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5B3FD6"/>
+      <stop offset="1" stop-color="#1B1540"/>
+    </linearGradient>
+    <linearGradient id="tray" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3EE0C0"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+  </defs>
+  <!-- rounded square filling almost the whole canvas, so small taskbar icons still look big -->
+  <rect x="6" y="6" width="244" height="244" rx="52" fill="url(#bg)"/>
+  <!-- play triangle: a video -->
+  <path d="M96 46 L178 98 L96 150 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="16" stroke-linejoin="round"/>
+  <!-- tray: kept on the shelf -->
+  <path d="M50 150 L50 196 Q50 208 62 208 L194 208 Q206 208 206 196 L206 150"
+        fill="none" stroke="url(#tray)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
