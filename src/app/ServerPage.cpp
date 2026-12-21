@@ -93,8 +93,7 @@ QVariant RemoteModel::data(const QModelIndex& index, int role) const
         switch (role) {
         case Qt::DisplayRole:
             if (index.column() == Name) return QStringLiteral("..");
-            if (index.column() == Kind) return QStringLiteral("Folder Above");
-            return QString();
+            return QString();   // its Kind blank, as File Explorer's (the tooltip says what it is)
         case Qt::DecorationRole:
             if (index.column() == Name) return serverIcon(QStyle::SP_FileDialogToParent);
             break;
