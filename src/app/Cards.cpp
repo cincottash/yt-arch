@@ -77,7 +77,7 @@ QFrame* Cards::make(const QString& title, QVBoxLayout** body, QLabel** titleLabe
     auto* lay = new QVBoxLayout(frame);
     lay->setContentsMargins(14, 10, 14, 12);
     lay->setSpacing(8);
-    // The title row: a click on it folds the card, a drag from it moves the card (CardMover).
+    // The title row: a drag from it moves the card (CardMover); only Hide / Show fold it.
     auto* headRow = new QWidget;
     auto* head = new QHBoxLayout(headRow);
     head->setContentsMargins(0, 0, 0, 0);
@@ -165,7 +165,6 @@ void Cards::setup(QVBoxLayout* left, QWidget* leftWidget, QWidget* leftArea, con
         updateStretch();
         emit changed();
     });
-    connect(m_mover, &CardMover::clicked, this, [this](const QString& title) { setOpen(title, !isOpen(title)); });
     for (auto it = m_cards.cbegin(); it != m_cards.cend(); ++it)
         if (!isOpen(it.key())) setOpen(it.key(), false, false);
     updateStretch();

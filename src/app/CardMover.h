@@ -59,7 +59,6 @@ public:
 
 signals:
     void moved();                                              // a card was let go in another place (any column)
-    void clicked(const QString& title);                        // a click on the title row: fold or unfold
 
 protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
@@ -126,6 +125,7 @@ private:
     QPointF m_lastGlobal;
     QPointer<QLabel> m_ghost;
     QFrame* m_spot = nullptr;
+    QLabel* m_spotPicture = nullptr;           // the dragged card, faint, at the place it lands
     QPointer<QWidget> m_grabber;               // holds the mouse for the whole drag
     QHash<QWidget*, Slide> m_slides;
     QPointF m_pending;
@@ -133,5 +133,5 @@ private:
     QElapsedTimer m_lastHandled;
     QTimer m_moveTimer;
     QTimer m_scrollTimer;
-    int m_slideMs = 150;
+    int m_slideMs = 180;                       // as Biblioglot's cards
 };

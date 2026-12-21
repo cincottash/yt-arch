@@ -13,9 +13,13 @@
 
 CardMover::CardMover(QObject* parent) : QObject(parent)
 {
+    // Where the card lands: the card itself, faint, as Biblioglot's cards do (the user, 2026-12-20, with a picture of
+    // Biblioglot's Practice cards: "it turns slightly translucent. And it slides very nicely").
     m_spot = new QFrame;
     m_spot->setObjectName(QStringLiteral("dropSpot"));
     m_spot->hide();
+    m_spotPicture = new QLabel(m_spot);
+    m_spotPicture->setAttribute(Qt::WA_TransparentForMouseEvents);
     // A mouse can report its position a thousand times a second: only the newest counts, handled about 60 times
     // a second (at once when 16 ms have passed, otherwise by this timer).
     m_moveTimer.setSingleShot(true);
@@ -48,16 +52,17 @@ bool CardMover::movable(QFrame* card) const { return !m_locked && m_cards.contai
 void CardMover::showDraggable(QFrame* card)
 {
     const Card& c = m_cards[card];
+    // Only Hide / Show fold a card (the user, 2026-12-20: "you should only be able to collapse it by actually clicking
+    // the hide and show buttons"); the title row only drags.
     QString tip;
     if (movable(card))
-        tip = QStringLiteral("Click to fold or unfold this card. Drag it (by its title or any empty part) to another place, "
-                             "in this column or the other one.");
+        tip = QStringLiteral("Drag this card (by its title or any empty part) to another place, in this column or the other one.");
     else if (!m_locked)
-        tip = QStringLiteral("Click to fold or unfold this card. It's locked in place: its padlock unlocks it.");
+        tip = QStringLiteral("Locked in place: its padlock unlocks it.");
     else
-        tip = QStringLiteral("Click to fold or unfold this card.");
+        tip = QStringLiteral("Lock Cards is on: every card stays where it is.");
     for (QLabel* l : c.titleRow->findChildren<QLabel*>()) {
-        l->setCursor(movable(card) ? Qt::OpenHandCursor : Qt::PointingHandCursor);
+        l->setCursor(movable(card) ? Qt::OpenHandCursor : Qt::ArrowCursor);
         l->setToolTip(tip);
     }
 }
@@ -278,13 +283,10 @@ void CardMover::release(const QPointF& global)
     m_hasPending = true;
     QFrame* pressed = m_pressCard;
     if (!m_dragging && pressed) {
-        // A click: no drag began. On the title row it folds or unfolds the card.
+        // A click: no drag began, nothing happens (only Hide / Show fold a card).
         const bool moved = (global - m_pressAt).manhattanLength() >= QApplication::startDragDistance();
-        const Card& c = m_cards[pressed];
-        const QPoint inRow = c.titleRow->mapFromGlobal(m_pressAt.toPoint());
         m_pressCard = nullptr;
         m_hasPending = false;
-        if (!moved && c.titleRow->rect().contains(inRow)) emit clicked(c.title);
         if (!moved || !movable(pressed)) return;
         m_pressCard = pressed;   // a quick drag that hasn't started yet: start it now
         m_hasPending = true;
@@ -337,16 +339,21 @@ void CardMover::start(QFrame* card, const QPointF& pressGlobal)
     m_spotColumn = column;
     m_spotSlot = m_originSlot;
     m_grabOffset = card->mapFromGlobal(pressGlobal.toPoint());
-    // The copy is drawn see-through once, into a picture (an opacity effect would redraw it at every move).
+    // The copy under the pointer is a little see-through, the card left at its place faint (Biblioglot: 0.85 and
+    // 0.3). Both are drawn once, into pictures (an opacity effect would redraw them at every move).
     const QPixmap shot = card->grab();
-    QPixmap pix(shot.size());
-    pix.setDevicePixelRatio(shot.devicePixelRatio());
-    pix.fill(Qt::transparent);
-    {
+    auto faded = [&shot](qreal opacity) {
+        QPixmap pix(shot.size());
+        pix.setDevicePixelRatio(shot.devicePixelRatio());
+        pix.fill(Qt::transparent);
         QPainter p(&pix);
-        p.setOpacity(0.8);
+        p.setOpacity(opacity);
         p.drawPixmap(0, 0, shot);
-    }
+        return pix;
+    };
+    const QPixmap pix = faded(0.85);
+    m_spotPicture->setPixmap(faded(0.3));
+    m_spotPicture->setGeometry(0, 0, card->width(), card->height());
     QWidget* window = card->window();
     m_ghost = new QLabel(window);
     m_ghost->setPixmap(pix);
@@ -382,7 +389,10 @@ void CardMover::start(QFrame* card, const QPointF& pressGlobal)
 }
 
 // The place among the column's free cards for a pointer at height y of the column: in front of the first one whose
-// middle is below y (where the layout has it, not where it is in the middle of sliding).
+// middle is below y (where the layout has it, not where it is in the middle of sliding). This doesn't flip back and
+// forth: whichever side the place moves to, the pointer stays on the same side of the next card's middle. (Biblioglot
+// counts the cards as they stack without the place; that fits its cards of fixed height, not a column whose list
+// stretches, which got shorter while the place was in its column and put the card one place too low, 2026-12-20.)
 int CardMover::slot(int column, int y) const
 {
     const Plan& p = m_plans.at(column);
