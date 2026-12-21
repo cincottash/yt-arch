@@ -63,7 +63,107 @@ struct YtDlpEngine::Listing {
 
 YtDlpEngine::YtDlpEngine(QObject* parent) : Engine(parent) {}
 
-YtDlpEngine::~YtDlpEngine() { cancelAll(); }
+YtDlpEngine::~YtDlpEngine()
+{
+    cancelAll();
+    const QList<QProcess*> details = m_detailProcs;   // the Shorts' details being looked up
+    m_detailProcs.clear();
+    for (QProcess* p : details) {
+        p->disconnect(this);
+        killTree(p, true);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Details of videos the listing doesn't give (Shorts: no length, no date)
+
+QStringList YtDlpEngine::detailsArgs(const QStringList& videoIds, const EngineOptions& o)
+{
+    // Only the page's details are needed, not the formats: the player's scripts are skipped (a little quicker), and a
+    // video without formats isn't an error.
+    QStringList a = {QStringLiteral("--skip-download"), QStringLiteral("--no-warnings"), QStringLiteral("--ignore-errors"),
+                     QStringLiteral("--ignore-no-formats-error"), QStringLiteral("--no-playlist"),
+                     QStringLiteral("--extractor-args"), QStringLiteral("youtube:player_skip=js,configs;player_client=web"),
+                     QStringLiteral("--print"), QStringLiteral("[yta-info] %(id)s %(duration)s %(upload_date)s")};
+    if (o.cookiesBrowser != QLatin1String("none") && !o.cookiesBrowser.isEmpty())
+        a << QStringLiteral("--cookies-from-browser") << o.cookiesBrowser;
+    for (const QString& id : videoIds) a << QStringLiteral("https://www.youtube.com/watch?v=") + id;
+    return a;
+}
+
+bool YtDlpEngine::parseDetails(const QString& line, QString* id, int* seconds, QDate* uploaded)
+{
+    static const QString tag = QStringLiteral("[yta-info] ");
+    if (!line.startsWith(tag)) return false;
+    const QStringList p = line.mid(tag.size()).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (p.size() < 3) return false;
+    *id = p.at(0);
+    bool ok = false;
+    const double s = p.at(1).toDouble(&ok);
+    *seconds = ok ? int(s + 0.5) : 0;
+    *uploaded = QDate::fromString(p.at(2), QStringLiteral("yyyyMMdd"));
+    return !id->isEmpty();
+}
+
+void YtDlpEngine::fetchDetails(const QString& channelId, const QStringList& videoIds)
+{
+    if (m_details.contains(channelId)) return;   // already on it
+    if (videoIds.isEmpty()) {
+        emit detailsDone(channelId, 0);
+        return;
+    }
+    auto run = std::make_shared<DetailsRun>();
+    run->channelId = channelId;
+    run->pending = videoIds;
+    m_details.insert(channelId, run);
+    for (int i = 0; i < kDetailsRuns && !run->pending.isEmpty(); ++i) nextDetails(run);
+}
+
+void YtDlpEngine::nextDetails(const std::shared_ptr<DetailsRun>& run)
+{
+    const QStringList chunk = run->pending.mid(0, kDetailsChunk);
+    run->pending = run->pending.mid(kDetailsChunk);
+    QProcess* p = newProcess();
+    p->setArguments(detailsArgs(chunk, m_options));
+    ++run->running;
+    m_detailProcs << p;
+    auto buf = std::make_shared<QByteArray>();
+    auto readLines = [this, p, run, buf](bool all) {
+        *buf += p->readAllStandardOutput();
+        int nl;
+        while ((nl = int(buf->indexOf('\n'))) >= 0 || (all && !buf->isEmpty())) {
+            const QString line = QString::fromUtf8(nl >= 0 ? buf->left(nl) : *buf).trimmed();
+            if (nl >= 0) buf->remove(0, nl + 1);
+            else buf->clear();
+            QString id;
+            int seconds = 0;
+            QDate date;
+            if (parseDetails(line, &id, &seconds, &date) && (seconds > 0 || date.isValid())) {
+                ++run->found;
+                emit detailsFound(run->channelId, id, seconds, date);
+            }
+        }
+    };
+    connect(p, &QProcess::readyReadStandardOutput, this, [readLines] { readLines(false); });
+    auto ended = std::make_shared<bool>(false);
+    auto finish = [this, p, run, readLines, ended] {
+        if (*ended) return;
+        *ended = true;
+        readLines(true);
+        m_detailProcs.removeAll(p);
+        p->deleteLater();
+        --run->running;
+        if (!run->pending.isEmpty()) {
+            nextDetails(run);
+        } else if (run->running == 0) {
+            m_details.remove(run->channelId);
+            emit detailsDone(run->channelId, run->found);
+        }
+    };
+    connect(p, &QProcess::finished, this, finish);
+    connect(p, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) finish(); });
+    p->start();
+}
 
 QProcess* YtDlpEngine::newProcess()
 {

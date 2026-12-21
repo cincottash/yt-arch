@@ -197,6 +197,15 @@ TorrentsPage::TorrentsPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     m_engine = m_s.torrentEngine == QLatin1String("builtin") ? static_cast<TorrentEngine*>(m_lt) : m_qbt;
     for (TorrentEngine* e : {static_cast<TorrentEngine*>(m_qbt), static_cast<TorrentEngine*>(m_lt)})
         connect(e, &TorrentEngine::message, this, [this](const QString& t) { log(t); });
+    connect(m_lt, &BuiltinTorrents::portChanged, this, [this](int port) {   // the saved port couldn't be used
+        if (m_loopbackOnly) return;
+        m_s.torrentPort = port;
+        const QSignalBlocker block(m_port);
+        m_port->setSpecialValueText(QString());
+        m_port->setValue(port);
+        saveSettingsSoon();
+        m_status->setText(m_lt->statusLine());
+    });
     connect(m_lt, &BuiltinTorrents::networkChanged, this, [this] {
         if (m_engine != m_lt || !m_connected) return;
         QString line = m_lt->statusLine();
@@ -617,7 +626,8 @@ void TorrentsPage::connectEngine()
     } else {
         if (m_s.torrentPort <= 0 && !m_loopbackOnly) {
             // One port, kept from now on, so peers and the router find this PC at the same place every time.
-            m_s.torrentPort = int(QRandomGenerator::global()->bounded(20000, 60000));
+            m_s.torrentPort = BuiltinTorrents::freePort();   // free for TCP and UDP, outside ports Windows keeps
+            if (m_s.torrentPort <= 0) m_s.torrentPort = int(QRandomGenerator::global()->bounded(20000, 49152));
             const QSignalBlocker block(m_port);
             m_port->setSpecialValueText(QString());
             m_port->setValue(m_s.torrentPort);

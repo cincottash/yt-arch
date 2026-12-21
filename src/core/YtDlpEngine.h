@@ -34,6 +34,12 @@ public:
     void cancel(const QString& videoId) override;
     void cancelAll() override;
     int running() const { return int(m_runs.size()); }
+    // Shorts' lengths and dates: yt-dlp reads each video's page (no download), kDetailsChunk videos per run, up to
+    // kDetailsRuns runs at once. About 2.5 s a video (3Blue1Brown's 89 Shorts: about a minute).
+    void fetchDetails(const QString& channelId, const QStringList& videoIds) override;
+    bool fetchingDetails(const QString& channelId) const { return m_details.contains(channelId); }
+    static constexpr int kDetailsChunk = 10;
+    static constexpr int kDetailsRuns = 3;
 
     // The pieces, public for tests.
     static QString formatFor(const QString& quality, const QString& format);
@@ -59,8 +65,19 @@ public:
     // TV naming: "Show - S2013E090300 - Title [id].mkv" (and its own files) becomes "Show - S2013E090301 - Title.mkv",
     // the first place of that day not taken in the season's folder. Returns the place.
     static int settleEpisode(QString* videoFile, const QString& videoId);
+    // fetchDetails' command line for some videos, and one line of its output: "[yta-info] <id> <seconds> <yyyymmdd>"
+    // ("NA" for what yt-dlp doesn't know).
+    static QStringList detailsArgs(const QStringList& videoIds, const EngineOptions& o);
+    static bool parseDetails(const QString& line, QString* id, int* seconds, QDate* uploaded);
 
 private:
+    struct DetailsRun {
+        QString channelId;
+        QStringList pending;
+        int running = 0;
+        int found = 0;
+    };
+    void nextDetails(const std::shared_ptr<DetailsRun>& run);
     struct Run {
         QProcess* proc = nullptr;
         Job job;
@@ -82,6 +99,8 @@ private:
     QString m_work;
     QHash<QString, Run*> m_runs;
     QList<QProcess*> m_listings;
+    QHash<QString, std::shared_ptr<DetailsRun>> m_details;   // by channel id
+    QList<QProcess*> m_detailProcs;
 };
 
 }  // namespace core

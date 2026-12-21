@@ -16,7 +16,9 @@ QString kindKey(Kind k);                  // "video", "short", "stream" (saved v
 Kind kindFromKey(const QString& key);
 QString kindName(Kind k);                 // "Videos", "Shorts", "Live Streams" (shown)
 
-enum class Status { None, Waiting, Downloading, Done, Failed, Unavailable };
+// Deleted: it was downloaded, then its file went from the library folder (the user deleted it); it's left out
+// (unticked) until it's ticked again.
+enum class Status { None, Waiting, Downloading, Done, Failed, Unavailable, Deleted };
 QString statusKey(Status s);              // saved values: never rename
 Status statusFromKey(const QString& key);
 
@@ -82,6 +84,11 @@ MergeResult mergeUploads(Channel& c, const QList<Video>& uploads, bool markNew);
 // Videos already in the channel's folder (a file whose name holds "[id]") count as downloaded. Returns how many
 // changed. Reads the folder only.
 int findExisting(Channel& c);
+
+// Downloaded videos whose file has gone (the user deleted it) become Deleted and unticked, so they aren't downloaded
+// again by themselves. Nothing changes while the library folder can't be reached. Returns how many. Run it after
+// findExisting(), which finds a file that was moved or put back.
+int findMissing(Channel& c);
 
 // The outcome of one download.
 struct Outcome {

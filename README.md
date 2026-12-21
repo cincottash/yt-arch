@@ -120,6 +120,13 @@ When two videos of a channel share a title, the later one gets its upload date: 
 Each video's `.nfo` file holds its title, description, date and YouTube ID, so Jellyfin shows them without
 looking anything up, and the app recognizes videos that are already there.
 
+**Shorts:** YouTube lists a channel's Shorts without their length or date, so the app looks them up one by one
+after the listing (about a minute for 100 Shorts); the list fills in as they come.
+
+**Deleted a video?** The app notices when a downloaded video's file is gone from the library folder (at the start,
+when you pick a channel, when you come back to the window, or with **Refresh From Disk**): it's marked **Deleted**
+and unticked, so it isn't downloaded again unless you tick it. A file put back is found again.
+
 **Keeping channels up to date:** **Check for New Videos** finds new uploads; **Download New** (in Channel Settings)
 chooses which kinds are ticked by themselves. The Settings window can check every few hours while the app runs,
 and `yt-arch --update-all` does a whole round without a window, for Windows Task Scheduler.

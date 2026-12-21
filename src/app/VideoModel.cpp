@@ -94,6 +94,7 @@ QString VideoModel::statusText(const core::Video& v) const
     case Status::Done: return QStringLiteral("✓ Downloaded");
     case Status::Failed: return QStringLiteral("✕ Failed");
     case Status::Unavailable: return QStringLiteral("– Unavailable");
+    case Status::Deleted: return QStringLiteral("Deleted");
     case Status::Waiting: return QStringLiteral("Waiting");
     case Status::Downloading: {
         const int pct = m_progress.value(v.id, 0);
@@ -113,7 +114,7 @@ QVariant VideoModel::data(const QModelIndex& index, int role) const
         switch (col) {
         case Title: return v->title;
         case Uploaded: return v->uploaded.isValid() ? QLocale::system().toString(v->uploaded, QLocale::ShortFormat) : QString();
-        case Length: return core::fmt::length(v->seconds);
+        case Length: return v->seconds > 0 ? core::fmt::length(v->seconds) : QString();   // not known yet: blank, not 0:00
         case Size: return v->bytes > 0 ? core::fmt::size(v->bytes, m_unit) : QString();
         case State: return statusText(*v);
         }
@@ -128,7 +129,7 @@ QVariant VideoModel::data(const QModelIndex& index, int role) const
         if (col == State) {
             if (v->status == Status::Done && m_ok.isValid()) return m_ok;
             if (v->status == Status::Failed && m_err.isValid()) return m_err;
-            if ((v->status == Status::Unavailable || v->status == Status::None) && m_muted.isValid()) return m_muted;
+            if ((v->status == Status::Unavailable || v->status == Status::None || v->status == Status::Deleted) && m_muted.isValid()) return m_muted;
         }
         if (!v->chosen && m_muted.isValid() && col != State) return m_muted;
         break;
@@ -144,11 +145,15 @@ QVariant VideoModel::data(const QModelIndex& index, int role) const
         if (col == State && v->status == Status::None && v->chosen) return QStringLiteral("Downloaded on the next Start.");
         if (col == Title) {
             QString t = v->title;
+            if (v->kind == core::Kind::Short) t += QStringLiteral("\nA Short.");
+            else if (v->kind == core::Kind::Stream) t += QStringLiteral("\nA live stream.");
             if (v->isNew) t += QStringLiteral("\nNew: found by the last check.");
             if (!v->chosen) t += QStringLiteral("\nLeft out: tick it to add it to the library.");
             return t;
         }
         if (col == Size && v->bytes > 0) return QStringLiteral("An estimate at the channel's quality.");
+        if ((col == Length || col == Uploaded) && (v->seconds <= 0 || !v->uploaded.isValid()))
+            return QStringLiteral("Not known yet: YouTube lists Shorts without their length and date, so they're looked up one by one after the listing.");
         break;
     case SortRole:
         switch (col) {

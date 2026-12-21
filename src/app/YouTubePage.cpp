@@ -21,6 +21,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QThread>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -291,6 +292,20 @@ YouTubePage::YouTubePage(Settings& s, core::Engine* engine, Tools* tools, QWidge
         log(text);
     });
     connect(engine, &core::Engine::detail, this, [this](const QString& text) { log(text, true); });
+    connect(engine, &core::Engine::detailsFound, this, &YouTubePage::onDetailsFound);
+    connect(engine, &core::Engine::detailsDone, this, [this](const QString& channelId, int found) {
+        m_detailsTimer.stop();
+        applyDetails();
+        const Channel* c = channelById(channelId);
+        if (c && found > 0) log(QStringLiteral("%1: the lengths and dates of %2 came in.").arg(c->name, core::fmt::countOf(found, QStringLiteral("Short"), QStringLiteral("Shorts"))));
+    });
+    m_detailsTimer.setSingleShot(true);
+    m_detailsTimer.setInterval(600);   // the list is filled in a few times a second, not row by row
+    connect(&m_detailsTimer, &QTimer::timeout, this, &YouTubePage::applyDetails);
+    // Coming back to the app's window: files deleted or added meanwhile are noticed.
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+        if (s == Qt::ApplicationActive && isVisible()) refreshFromDisk({}, false);
+    });
     connect(m_net, &Net::thumbnailReady, this, [this](const QString& id, const QImage& img) {
         if (m_preview->isVisible() && m_preview->videoId() == id) m_preview->setImage(img);
     });
@@ -777,6 +792,12 @@ QWidget* YouTubePage::buildBottom()
         checkChannels(all);
     });
     h->addWidget(m_checkBtn);
+    m_diskBtn = new QPushButton(QStringLiteral("Refresh From Disk"));
+    m_diskBtn->setToolTip(QStringLiteral("Looks in the library folder again: videos deleted there are marked Deleted (and left out), "
+                                         "videos put there are marked Downloaded. This also happens by itself when the app "
+                                         "starts, a channel is chosen, or the app's window is used again."));
+    connect(m_diskBtn, &QPushButton::clicked, this, [this] { refreshFromDisk({}, true); });
+    h->addWidget(m_diskBtn);
     h->addStretch();
     m_startNote = new QLabel;
     m_startNote->setObjectName(QStringLiteral("muted"));
@@ -826,6 +847,7 @@ void YouTubePage::buildMenus()
     });
     checkOne->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
     m_channelActions << checkOne;
+    mirror(chan, QStringLiteral("&Refresh From Disk"), [this] { return m_diskBtn; }, QKeySequence(Qt::CTRL | Qt::Key_R));
     chan->addSeparator();
     m_channelFolderAct = chan->addAction(QStringLiteral("Open Channel &Folder"), this, [this] {
         const Channel* c = current();
@@ -895,6 +917,7 @@ void YouTubePage::buildMenus()
             QPushButton* b = btn();
             QString why;
             if (b == m_checkBtn) why = m_channels.isEmpty() ? QStringLiteral("Add a channel first.") : QStringLiteral("Every channel is being checked.");
+            else if (b == m_diskBtn) why = m_channels.isEmpty() ? QStringLiteral("Add a channel first.") : QStringLiteral("Looking in the library folder now.");
             else if (b == m_startBtn) why = !idle ? QStringLiteral("A download is running.") : m_startNote->text().isEmpty() ? b->toolTip() : m_startNote->text();
             else why = QStringLiteral("No download is running.");
             if (why.isEmpty()) why = QStringLiteral("Nothing chosen to download.");
@@ -1010,6 +1033,13 @@ void YouTubePage::setChannels(const QList<core::Channel>& channels)
     selectChannel(m_channels.isEmpty() ? -1 : select);
     updateButtons();
     updateProgress();
+    // What changed on disk while the app was closed, and Shorts listed before their details were looked up.
+    refreshFromDisk({}, false);
+    for (const auto& c : std::as_const(m_channels))
+        if (!m_detailsAsked.contains(c->id)) {
+            m_detailsAsked.insert(c->id);
+            fetchMissingDetails(*c);
+        }
 }
 
 void YouTubePage::selectChannel(int index)
@@ -1078,6 +1108,7 @@ void YouTubePage::showChannel()
     loadChannelOptions();
     updateSummary();
     updateEmptyText();
+    if (c) refreshFromDisk({c->id}, false);   // what's in its folder now (files deleted or added outside the app)
 }
 
 void YouTubePage::loadChannelOptions()
@@ -1207,6 +1238,7 @@ void YouTubePage::onLookedUp(const QString& url, const core::Channel& found)
     saveChannelsSoon();
     log(QStringLiteral("Added %1: %2, %3 chosen.")
             .arg(c->name, core::fmt::countOf(c->videos.size(), QStringLiteral("video"), QStringLiteral("videos")), core::fmt::count(chosen)));
+    fetchMissingDetails(*c);
 }
 
 void YouTubePage::onLookUpFailed(const QString& url, const QString& reason)
@@ -1269,7 +1301,13 @@ void YouTubePage::onChecked(const QString& channelId, const core::Channel& fresh
                      .arg(c->name, core::fmt::countOf(r.added, QStringLiteral("new video"), QStringLiteral("new videos")), core::fmt::count(r.chosen)));
         if (found > 0)
             log(QStringLiteral("%1: %2 already in the library folder.").arg(c->name, core::fmt::countOf(found, QStringLiteral("video"), QStringLiteral("videos"))));
+        if (const int gone = core::findMissing(*c); gone > 0) {
+            if (shown) m_model->refresh();
+            log(QStringLiteral("%1: %2 no longer in the library folder: marked Deleted and left out (tick one to download it again).")
+                    .arg(c->name, core::fmt::countOf(gone, QStringLiteral("video is"), QStringLiteral("videos are"))));
+        }
         saveChannelsSoon();
+        fetchMissingDetails(*c);   // new Shorts' lengths and dates
     }
     refreshChannelList();
     updateButtons();
@@ -1291,6 +1329,150 @@ void YouTubePage::onCheckFailed(const QString& channelId, const QString& reason)
         m_startAfterCheck = false;
         startDownload();
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Shorts' lengths and dates (the listing has neither)
+
+void YouTubePage::fetchMissingDetails(const Channel& c)
+{
+    if (m_engine->isSample()) return;
+    if (auto* yt = qobject_cast<core::YtDlpEngine*>(m_engine); yt && yt->fetchingDetails(c.id)) return;   // already on it
+    QStringList ids;
+    for (const Video& v : c.videos)
+        if ((v.seconds <= 0 || !v.uploaded.isValid()) && v.status != Status::Unavailable) ids << v.id;
+    if (ids.isEmpty()) return;
+    // About 2.5 s a video, three at a time.
+    const int seconds = qMax(10, int(ids.size()) * 5 / 6);
+    log(QStringLiteral("%1: looking up the lengths and dates of %2, which YouTube lists without them (%3).")
+            .arg(c.name, core::fmt::countOf(ids.size(), QStringLiteral("video"), QStringLiteral("videos")), core::fmt::timeLeft(seconds)));
+    const QString id = c.id;
+    withTools([this, id, ids] { m_engine->fetchDetails(id, ids); });
+}
+
+void YouTubePage::onDetailsFound(const QString& channelId, const QString& videoId, int seconds, const QDate& uploaded)
+{
+    m_pendingDetails[channelId].insert(videoId, {seconds, uploaded});
+    if (!m_detailsTimer.isActive()) m_detailsTimer.start();
+}
+
+void YouTubePage::applyDetails()
+{
+    if (m_pendingDetails.isEmpty()) return;
+    bool shown = false;
+    for (auto ch = m_pendingDetails.cbegin(); ch != m_pendingDetails.cend(); ++ch) {
+        Channel* c = channelById(ch.key());
+        if (!c) continue;
+        for (auto it = ch.value().cbegin(); it != ch.value().cend(); ++it) {
+            Video* v = c->find(it.key());
+            if (!v) continue;
+            if (it.value().first > 0) v->seconds = it.value().first;
+            if (it.value().second.isValid()) v->uploaded = it.value().second;
+            if (v->status != Status::Done) v->bytes = core::estimateBytes(v->seconds, c->options.quality);
+        }
+        // Newest first again, now that the Shorts have their dates (episode numbers count on that order).
+        std::stable_sort(c->videos.begin(), c->videos.end(), [](const Video& a, const Video& b) { return a.uploaded > b.uploaded; });
+        shown = shown || c == current();
+    }
+    m_pendingDetails.clear();
+    if (shown) {
+        m_model->refresh();
+        updateSummary();
+    }
+    refreshChannelList();
+    updateProgress();
+    saveChannelsSoon();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The library folder as it is now: files deleted or put there outside the app
+
+void YouTubePage::refreshFromDisk(const QStringList& ids, bool manual)
+{
+    if (m_engine->isSample()) return;   // the sample channels have nothing on disk
+    if (m_diskBusy) {                   // one look at a time: this one follows
+        if (ids.isEmpty()) m_diskAgain = {QStringLiteral("*")};
+        else if (!m_diskAgain.contains(QStringLiteral("*")))
+            for (const QString& id : ids)
+                if (!m_diskAgain.contains(id)) m_diskAgain << id;
+        m_diskAgainManual = m_diskAgainManual || manual;
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<Channel> copies;
+    for (const auto& c : std::as_const(m_channels)) {
+        if (!ids.isEmpty() && !ids.contains(c->id)) continue;
+        if (!manual && now - m_diskLast.value(c->id, 0) < 3000) continue;   // looked at a moment ago
+        m_diskLast.insert(c->id, now);
+        copies << *c;
+    }
+    if (copies.isEmpty()) return;
+    m_diskBusy = true;
+    updateButtons();
+    // On a worker thread: a big library on a slow disk (or a network share) mustn't freeze the window.
+    auto scanned = std::make_shared<QList<Channel>>(copies);
+    QThread* t = QThread::create([scanned] {
+        for (Channel& c : *scanned) {
+            core::findExisting(c);
+            core::findMissing(c);
+        }
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater);
+    connect(t, &QThread::finished, this, [this, scanned, manual] {
+        m_diskBusy = false;
+        applyDiskResults(*scanned, manual);
+        if (!m_diskAgain.isEmpty()) {
+            const QStringList again = m_diskAgain.contains(QStringLiteral("*")) ? QStringList() : m_diskAgain;
+            const bool againManual = m_diskAgainManual;
+            m_diskAgain.clear();
+            m_diskAgainManual = false;
+            refreshFromDisk(again, againManual);
+        }
+    });
+    t->start();
+}
+
+void YouTubePage::applyDiskResults(const QList<Channel>& scanned, bool manual)
+{
+    int foundAll = 0, goneAll = 0;
+    for (const Channel& s : scanned) {
+        Channel* c = channelById(s.id);
+        if (!c) continue;   // removed meanwhile
+        int found = 0, gone = 0;
+        for (const Video& sv : s.videos) {
+            Video* v = c->find(sv.id);
+            if (!v || v->status == Status::Waiting || v->status == Status::Downloading) continue;   // a download decides those
+            const bool foundNow = sv.status == Status::Done && v->status != Status::Done;
+            const bool goneNow = sv.status == Status::Deleted && v->status == Status::Done;
+            const bool moved = sv.status == Status::Done && v->status == Status::Done && sv.file != v->file;
+            if (!foundNow && !goneNow && !moved) continue;
+            v->status = sv.status;
+            v->file = sv.file;
+            v->chosen = sv.chosen;
+            v->note = sv.note;
+            if (sv.status == Status::Done && sv.bytes > 0) v->bytes = sv.bytes;
+            found += foundNow;
+            gone += goneNow;
+        }
+        if (found > 0)
+            log(QStringLiteral("%1: %2 found in the library folder.").arg(c->name, core::fmt::countOf(found, QStringLiteral("video"), QStringLiteral("videos"))));
+        if (gone > 0)
+            log(QStringLiteral("%1: %2 no longer in the library folder: marked Deleted and left out (tick one to download it again).")
+                    .arg(c->name, core::fmt::countOf(gone, QStringLiteral("video is"), QStringLiteral("videos are"))));
+        foundAll += found;
+        goneAll += gone;
+    }
+    if (foundAll > 0 || goneAll > 0) {
+        m_model->refresh();
+        refreshChannelList();
+        updateSummary();
+        updateProgress();
+        saveChannelsSoon();
+    } else if (manual) {
+        log(QStringLiteral("Refresh From Disk: the library folder holds what the list says."));
+    }
+    updateButtons();
+    emit diskRefreshed();
 }
 
 void YouTubePage::removeChannel(int index)
@@ -1898,6 +2080,7 @@ void YouTubePage::updateButtons()
                                : QStringLiteral("Stops for now and keeps what's half-done, until Resume or until the app closes."));
     m_stopBtn->setEnabled(!idle);
     m_checkBtn->setEnabled(!m_channels.isEmpty() && m_checking.size() < m_channels.size());
+    if (m_diskBtn) m_diskBtn->setEnabled(!m_channels.isEmpty() && !m_diskBusy);
     QString note;
     if (m_preparing) {
         note = QStringLiteral("Getting the download tools ready…");
@@ -2056,6 +2239,19 @@ void YouTubePage::runUnattended()
 void YouTubePage::finishUnattended(int code)
 {
     if (!m_headless) return;
+    // Shorts' lengths and dates still coming in: waited for (up to 3 minutes). Quitting at once cut the lookup short,
+    // and every scheduled run would have started it again (2026-12-20).
+    bool looking = false;
+    if (auto* yt = qobject_cast<core::YtDlpEngine*>(m_engine))
+        for (const auto& c : std::as_const(m_channels)) looking = looking || yt->fetchingDetails(c->id);
+    if (looking && m_unattendedWaits < 360) {
+        if (m_unattendedWaits == 0) log(QStringLiteral("Waiting for the Shorts' lengths and dates before quitting…"));
+        ++m_unattendedWaits;
+        QTimer::singleShot(500, this, [this, code] { finishUnattended(code); });
+        return;
+    }
+    m_detailsTimer.stop();
+    applyDetails();
     m_channelsSaveTimer.stop();
     if (!m_engine->isSample()) core::saveChannels(QDir(appdata::folder()).filePath(QStringLiteral("channels.json")), channels());
     log(QStringLiteral("Unattended update finished (exit code %1).").arg(code));

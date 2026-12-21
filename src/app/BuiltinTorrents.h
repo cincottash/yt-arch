@@ -30,6 +30,10 @@ public:
     bool running() const;
     int listenPort() const;                     // the port it listens on (0 when stopped)
     static QString libraryVersion();            // "2.1.2"
+    // A port free for both TCP and UDP (uTP), from 20000 to 49151: below Windows' dynamic range, where WSL and Hyper-V
+    // reserve blocks of ports (2026-12-20: UDP 56822-57525 was reserved and the engine couldn't listen on 57018).
+    // loopback: tried on 127.0.0.1 only (tests). 0 if none was found.
+    static int freePort(bool loopback = false);
     // Only through the VPN: true while the VPN is off (the engine is paused and sends nothing).
     bool waitingForVpn() const { return m_waiting; }
     QString vpnName() const { return m_vpnName; }               // the VPN adapter in use, when one is
@@ -54,6 +58,7 @@ public:
 
 signals:
     void networkChanged();                      // the VPN came or went, or the address peers see changed
+    void portChanged(int port);                 // the chosen port couldn't be used: the engine moved to this one
 
 private:
     void drain();                               // libtorrent's alerts: saved state, errors

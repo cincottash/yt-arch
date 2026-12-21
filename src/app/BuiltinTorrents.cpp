@@ -27,8 +27,11 @@
 #include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSet>
+#include <QTcpServer>
+#include <QUdpSocket>
 #include <QStandardPaths>
 
 namespace lt = libtorrent;
@@ -226,6 +229,20 @@ QString BuiltinTorrents::statusLine() const
 
 BuiltinTorrents::~BuiltinTorrents() { stop(); }
 
+int BuiltinTorrents::freePort(bool loopback)
+{
+    const QHostAddress where = loopback ? QHostAddress(QHostAddress::LocalHost) : QHostAddress(QHostAddress::AnyIPv4);
+    for (int attempt = 0; attempt < 80; ++attempt) {
+        const int port = int(QRandomGenerator::global()->bounded(20000, 49152));
+        QTcpServer tcp;
+        if (!tcp.listen(where, quint16(port))) continue;
+        QUdpSocket udp;
+        if (!udp.bind(where, quint16(port))) continue;
+        return port;
+    }
+    return 0;
+}
+
 QString BuiltinTorrents::libraryVersion()
 {
     return QStringLiteral("%1.%2.%3").arg(LIBTORRENT_VERSION_MAJOR).arg(LIBTORRENT_VERSION_MINOR).arg(LIBTORRENT_VERSION_TINY);
@@ -325,6 +342,19 @@ void BuiltinTorrents::start(Done done)
     }
     m_saveTimer.start();
     m_netTimer.start();
+    // The chosen port refused (Windows keeps some ports for WSL and Hyper-V, and those blocks can change after a
+    // restart): the engine moves to a free one instead of staying unreachable.
+    QTimer::singleShot(2500, this, [this] {
+        if (!d->ses || m_waiting || listenPort() > 0) return;
+        const int was = m_opt.port;
+        const int port = freePort(m_opt.loopbackOnly);
+        if (port <= 0) return;
+        m_opt.port = port;
+        applyAll();
+        emit message(was > 0 ? QStringLiteral("Port %1 can't be used on this PC (Windows keeps some ports for WSL and Hyper-V): now on port %2.").arg(was).arg(port)
+                             : QStringLiteral("Now on port %1.").arg(port));
+        emit portChanged(port);
+    });
     done(true, QString());
     if (picked > 0)
         emit message(QStringLiteral("Picked up %1 from the last run.").arg(core::fmt::countOf(picked, QStringLiteral("torrent"), QStringLiteral("torrents"))));
