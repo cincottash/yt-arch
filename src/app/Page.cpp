@@ -1,2 +1,19 @@
-﻿// Page has no code of its own; this file makes the build generate its signals (moc reads headers beside a .cpp).
-#include "Page.h"
+﻿#include "Page.h"
+
+#include <QNetworkReply>
+#include <QProcess>
+
+Page::~Page()
+{
+    for (QProcess* p : findChildren<QProcess*>()) {
+        p->disconnect();
+        if (p->state() != QProcess::NotRunning) {
+            p->kill();
+            p->waitForFinished(2000);
+        }
+    }
+    for (QNetworkReply* r : findChildren<QNetworkReply*>()) {
+        r->disconnect();
+        r->abort();
+    }
+}

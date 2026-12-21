@@ -12,6 +12,9 @@ class Page : public QWidget {
     Q_OBJECT
 public:
     using QWidget::QWidget;
+    // Programs and network requests the page started are detached and stopped first: QWidget deletes its children
+    // before QObject disconnects them, so one that ended during that would call back into a half-deleted page.
+    ~Page() override;
     virtual QString key() const = 0;               // saved and used in settings keys: "youtube", "staging"
     virtual QString title() const = 0;             // shown: "YouTube"
     virtual QMenu* toolsMenu() { return nullptr; } // Tools > <title>

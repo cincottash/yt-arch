@@ -1,6 +1,8 @@
 #include "AppData.h"
 #include "ConsolePage.h"
 #include "MainWindow.h"
+#include "NetworkPage.h"
+#include "TorrentsPage.h"
 #include "ServerPage.h"
 #include "TransferPage.h"
 #include "Settings.h"
@@ -32,8 +34,14 @@ namespace {
 
 // The pages that work with servers, made and connected to each other: the Server page's list feeds Transfer and
 // Console, and its Open Console Here opens a Console tab.
-QList<Page*> serverPages(Settings& s, MainWindow** window)
+QList<Page*> serverPages(Settings& s, MainWindow** window, StagingPage* staging)
 {
+    auto* torrents = new TorrentsPage(s);
+    auto* network = new NetworkPage(s);
+    QObject::connect(torrents, &TorrentsPage::openInStaging, staging, [staging, window](const QString& folder) {
+        staging->showFolder(folder);
+        if (*window) (*window)->showPage(QStringLiteral("staging"));
+    });
     auto* server = new ServerPage(s);
     auto* transfer = new TransferPage(s);
     auto* console = new ConsolePage(s);
@@ -43,7 +51,7 @@ QList<Page*> serverPages(Settings& s, MainWindow** window)
         console->openSession(p, folder);
         if (*window) (*window)->showPage(QStringLiteral("console"));
     });
-    return {transfer, server, console};
+    return {torrents, transfer, server, console, network};
 }
 
 // The made-up channels are saved to the library folder of the settings, or to the system's Videos folder.
@@ -115,7 +123,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     s.currentServer = example.name;
     s.transferServer = example.name;
     MainWindow* wp = nullptr;
-    const QList<Page*> more = serverPages(s, &wp);
+    const QList<Page*> more = serverPages(s, &wp, stagingPage);
     MainWindow w(s, youtube, stagingPage, more);
     wp = &w;
     w.setAttribute(Qt::WA_DontShowOnScreen);
@@ -239,7 +247,7 @@ int main(int argc, char* argv[])
     auto* youtube = new YouTubePage(settings, engine, sample ? nullptr : &tools);
     auto* staging = new StagingPage(settings);
     MainWindow* wp = nullptr;
-    const QList<Page*> more = serverPages(settings, &wp);
+    const QList<Page*> more = serverPages(settings, &wp, staging);
     MainWindow w(settings, youtube, staging, more);
     wp = &w;
     if (sample) youtube->setChannels(core::sampleChannels(sampleDefaults(settings)));

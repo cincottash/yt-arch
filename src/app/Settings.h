@@ -79,6 +79,18 @@ struct Settings {
     bool transferRemoveAfter = false;    // take the sent files out of the Ready folder
     QStringList transferLeftCards, transferRightCards, serverLeftCards, serverRightCards;
 
+    // Torrents (qBittorrent's Web UI; its password in the credential store)
+    QString qbtUrl = QStringLiteral("http://localhost:8080");
+    QString qbtUser = QStringLiteral("admin");
+    QByteArray torrentsTableState;
+    QStringList torrentsLeftCards, torrentsRightCards;
+
+    // Network (secrets in the credential store)
+    QString duckDomains;                 // "myhome" or "a,b" (the part before .duckdns.org)
+    QString npmUrl;                      // Nginx Proxy Manager, e.g. http://192.168.1.20:81
+    QString npmEmail;
+    QStringList networkLeftCards, networkRightCards;
+
     // YouTube sign-in and tools (Settings window)
     QString cookiesBrowser = QStringLiteral("none");   // none, firefox, chrome, edge, brave, vivaldi, opera
     bool autoUpdateTools = true;

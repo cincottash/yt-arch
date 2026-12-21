@@ -111,6 +111,7 @@ public:
 
     QString stagingFolder() const;
     QString readyFolder() const;
+    void showFolder(const QString& folder);               // read this folder (Torrents' Open in Staging)
     void refresh();                                       // read the folder again (on a worker thread)
     bool busy() const { return m_scanning || m_working; }
     void addToReady(bool ask = true);

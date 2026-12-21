@@ -39,6 +39,16 @@ void fields(Settings& s, F&& f)
     f("transfer_right_cards", s.transferRightCards);
     f("server_left_cards", s.serverLeftCards);
     f("server_right_cards", s.serverRightCards);
+    f("qbt_url", s.qbtUrl);
+    f("qbt_user", s.qbtUser);
+    f("torrents_table_state", s.torrentsTableState);
+    f("torrents_left_cards", s.torrentsLeftCards);
+    f("torrents_right_cards", s.torrentsRightCards);
+    f("duck_domains", s.duckDomains);
+    f("npm_url", s.npmUrl);
+    f("npm_email", s.npmEmail);
+    f("network_left_cards", s.networkLeftCards);
+    f("network_right_cards", s.networkRightCards);
     f("detailed_log", s.detailedLog);
     f("always_on_top", s.alwaysOnTop);
     f("show_thumbnails", s.showThumbnails);
@@ -156,6 +166,8 @@ void Settings::resetView()
     stagingTableState.clear();
     serverTableState.clear();
     transferLeftCards = transferRightCards = serverLeftCards = serverRightCards = QStringList();
+    torrentsLeftCards = torrentsRightCards = networkLeftCards = networkRightCards = QStringList();
+    torrentsTableState.clear();
     lockCards = d.lockCards;
     detailedLog = d.detailedLog;
     alwaysOnTop = d.alwaysOnTop;

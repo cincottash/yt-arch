@@ -704,6 +704,19 @@ QString StagingPage::stagingFolder() const
     return m_folderCombo && m_folderCombo->count() > 0 ? m_folderCombo->itemData(0).toString() : QString();
 }
 
+void StagingPage::showFolder(const QString& folder)
+{
+    const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(folder));
+    if (clean.isEmpty()) return;
+    int i = m_folderCombo->findData(clean);
+    if (i < 0) {
+        m_folderCombo->insertItem(0, QDir::toNativeSeparators(clean), clean);
+        i = 0;
+    }
+    if (m_folderCombo->currentIndex() == i) refresh();
+    else m_folderCombo->setCurrentIndex(i);   // reads the folder
+}
+
 QString StagingPage::readyFolder() const
 {
     if (!m_s.readyFolder.isEmpty()) return m_s.readyFolder;
