@@ -5,6 +5,8 @@
 #include <ws2tcpip.h>
 #else
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -240,6 +242,12 @@ bool SshSession::connect(const SshProfile& p, const QString& secret, const QStri
     }
     freeaddrinfo(found);
     if (m_socket < 0) return fail(QStringLiteral("%1 doesn't answer on port %2.").arg(p.host).arg(p.port));
+    {
+        // Keys typed into the console go out at once (as OpenSSH does for an interactive session), not held back by
+        // Nagle's algorithm until the last little packet was acknowledged.
+        int on = 1;
+        ::setsockopt(RawSocket(m_socket), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof on);
+    }
 
     // 2) SSH, and the server's key.
     m_session = libssh2_session_init();
@@ -699,7 +707,8 @@ int SshSession::readShell(char* buffer, int size)
     if (e > 0) return int(e);
     if (libssh2_channel_eof(m_shell)) return -1;
     if (n == LIBSSH2_ERROR_EAGAIN || n == 0) {
-        waitSocket(30);
+        // Short: the console's thread also sends the keys typed meanwhile, so a key waits at most this long.
+        waitSocket(8);
         return 0;
     }
     return -1;

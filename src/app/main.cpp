@@ -91,6 +91,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
 {
     const QString out = cli.value(QStringLiteral("screenshot"));
     QTemporaryDir tmp;
+    if (qEnvironmentVariableIsSet("YTA_KEEP_TEMP")) tmp.setAutoRemove(false);   // the test scripts: nothing deleted
     if (!tmp.isValid() || appdata::resolve(tmp.path(), nullptr).isEmpty()) {
         fprintf(stderr, "Can't make a temporary app data folder\n");
         return 2;

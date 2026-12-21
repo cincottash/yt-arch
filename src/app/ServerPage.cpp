@@ -15,8 +15,10 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFrame>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -61,6 +63,16 @@ protected:
 };
 }  // namespace
 
+// The style's folder and file icons, asked for once: asking on every paint of every row (Windows' shell icons)
+// made one paint of a 30-row folder take 73 ms, and the list lagged under the pointer (2026-12-21).
+static QIcon cachedIcon(QStyle::StandardPixmap which)
+{
+    static QHash<int, QIcon> icons;
+    auto it = icons.find(int(which));
+    if (it == icons.end()) it = icons.insert(int(which), QApplication::style()->standardIcon(which));
+    return *it;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 
 void RemoteModel::setEntries(const QList<RemoteEntry>& e, bool parentRow)
@@ -83,7 +95,7 @@ QVariant RemoteModel::data(const QModelIndex& index, int role) const
             if (index.column() == Kind) return QStringLiteral("Folder Above");
             return QString();
         case Qt::DecorationRole:
-            if (index.column() == Name) return QApplication::style()->standardIcon(QStyle::SP_FileDialogToParent);
+            if (index.column() == Name) return cachedIcon(QStyle::SP_FileDialogToParent);
             break;
         case Qt::ToolTipRole: return QStringLiteral("The folder above (double-click, Enter or Backspace).");
         case Qt::TextAlignmentRole: return int(Qt::AlignLeft | Qt::AlignVCenter);
@@ -110,7 +122,7 @@ QVariant RemoteModel::data(const QModelIndex& index, int role) const
         break;
     case Qt::DecorationRole:
         if (index.column() == Name)
-            return QApplication::style()->standardIcon(e->isDir ? QStyle::SP_DirIcon : QStyle::SP_FileIcon);
+            return cachedIcon(e->isDir ? QStyle::SP_DirIcon : QStyle::SP_FileIcon);
         break;
     case Qt::TextAlignmentRole:
         return int((index.column() == Size ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
