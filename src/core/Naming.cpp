@@ -76,10 +76,10 @@ QString relativeBase(const Channel& c, const Video& v)
     const QString title = safeName(v.title, 120);
     if (c.options.naming != QLatin1String("tv") || !v.uploaded.isValid()) {
         const Clash clash = titleClash(c, v);
-        QString tail = title;
+        QString tail = safeName(v.title, 90);
         if (clash.date && v.uploaded.isValid()) tail += QStringLiteral(" (%1)").arg(v.uploaded.toString(Qt::ISODate));
         if (clash.id || (clash.date && !v.uploaded.isValid())) tail += QStringLiteral(" [%1]").arg(v.id);
-        return show + QLatin1Char('/') + tail;
+        return show + QLatin1Char('/') + tail + QLatin1Char('/') + tail;   // a folder of its own
     }
     const QString tail = title;
     const int year = v.uploaded.year();

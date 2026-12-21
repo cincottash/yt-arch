@@ -230,10 +230,13 @@ QString YtDlpEngine::outputTemplate(const Job& job)
     const QString show = naming::safeName(job.channelName, 80);
     const QString folder = escapeTemplate(QDir::fromNativeSeparators(job.showFolder));
     if (job.options.naming != QLatin1String("tv")) {
-        QString name = QStringLiteral("%(title).150B");
+        // Each video in a folder of its own, as Jellyfin keeps movies: its pictures can't be taken for the channel's
+        // (poster.jpg, fanart.jpg beside them) or for each other's (2026-12-20). 90 bytes of title in both, so the
+        // whole path stays under Windows' 260 characters where long paths aren't switched on.
+        QString name = QStringLiteral("%(title).90B");
         if (job.addDate) name += QStringLiteral(" (%(upload_date>%Y-%m-%d)s)");
         if (job.addId) name += QStringLiteral(" [%(id)s]");
-        return folder + QLatin1Char('/') + name + QStringLiteral(".%(ext)s");
+        return folder + QLatin1Char('/') + name + QLatin1Char('/') + name + QStringLiteral(".%(ext)s");
     }
     // The place on the day ("00" here) is settled after the download (settleEpisode), from the real upload date: the
     // channel's list only knows "11 years ago" for old videos, and 59 of them seemed to share one day (2026-12-20).
@@ -283,8 +286,11 @@ QStringList YtDlpEngine::downloadArgs(const Job& job, const EngineOptions& o, co
 {
     const ChannelOptions& c = job.options;
     const QString out = outputTemplate(job);
+    // The thumbnail: "<file>-thumb.jpg" beside an episode (TV naming); with title naming it is the poster of the
+    // video's own folder.
     QString thumb = out;
-    thumb.replace(QStringLiteral(".%(ext)s"), QStringLiteral("-thumb.%(ext)s"));
+    if (job.options.naming == QLatin1String("tv")) thumb.replace(QStringLiteral(".%(ext)s"), QStringLiteral("-thumb.%(ext)s"));
+    else thumb = out.left(out.lastIndexOf(QLatin1Char('/'))) + QStringLiteral("/poster.%(ext)s");
     QStringList a = {
         QStringLiteral("--newline"), QStringLiteral("--no-colors"), QStringLiteral("--progress"), QStringLiteral("--no-simulate"),
         QStringLiteral("--progress-template"), QStringLiteral("download:[yta] %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s"),

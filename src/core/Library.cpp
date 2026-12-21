@@ -256,6 +256,11 @@ QStringList keepNewest(Channel& c)
             const QString rest = sib.fileName().mid(base.size());
             if (rest.startsWith(QLatin1Char('.')) || rest.startsWith(QLatin1String("-thumb."))) QFile::remove(sib.absoluteFilePath());
         }
+        // A video in a folder of its own (title naming): its poster goes too, and the folder once it's empty.
+        if (dir.dirName() == base && QDir::cleanPath(dir.absolutePath()) != root) {
+            QFile::remove(dir.filePath(QStringLiteral("poster.jpg")));
+            QDir(dir.absolutePath()).rmdir(dir.absolutePath());
+        }
         deleted << v->title;
         v->status = Status::None;
         v->chosen = false;
