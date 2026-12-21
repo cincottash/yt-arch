@@ -8,6 +8,7 @@
 #include "core/DownloadQueue.h"
 #include "core/Engine.h"
 
+#include <QDate>
 #include <QHash>
 #include <QPointer>
 #include <QSet>
@@ -78,9 +79,15 @@ public:
     // --update-all: check every channel and download what's chosen, with no window and no dialogs. The Activity
     // lines also go to update-all.log in the app data folder. unattendedDone() at the end.
     void runUnattended();
+    // Looks in the channels' folders again (all channels when ids is empty), on a worker thread: downloaded videos
+    // whose files are gone become Deleted (unticked), videos found there become Downloaded. By itself at the start,
+    // when a channel is chosen and when the window is used again (not more often than every few seconds a channel);
+    // manual: Refresh From Disk, which also says when nothing changed. diskRefreshed() when the results are in.
+    void refreshFromDisk(const QStringList& ids, bool manual);
 
 signals:
     void unattendedDone(int exitCode);
+    void diskRefreshed();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
@@ -114,6 +121,11 @@ private:
     void applyEngineOptions();
     void writeChannelArt(const core::Channel& c);
     void onCheckFailed(const QString& channelId, const QString& reason);
+    // Shorts' lengths and dates, looked up after a listing (YouTube's Shorts tab gives neither).
+    void fetchMissingDetails(const core::Channel& c);
+    void onDetailsFound(const QString& channelId, const QString& videoId, int seconds, const QDate& uploaded);
+    void applyDetails();
+    void applyDiskResults(const QList<core::Channel>& scanned, bool manual);
     void removeChannel(int index);
     void moveChannel(int index, int by);
     void channelMenu(const QPoint& pos);
@@ -167,6 +179,15 @@ private:
 
     // Bottom bar
     QPushButton* m_checkBtn = nullptr;
+    QPushButton* m_diskBtn = nullptr;
+    bool m_diskBusy = false;                 // a look at the folders is running on a worker thread
+    QStringList m_diskAgain;                 // asked for meanwhile ("*": every channel)
+    bool m_diskAgainManual = false;
+    QHash<QString, qint64> m_diskLast;       // when each channel's folder was last looked at (ms since epoch)
+    QTimer m_detailsTimer;                   // fills Shorts' details into the list a few times a second
+    QHash<QString, QHash<QString, QPair<int, QDate>>> m_pendingDetails;   // channel -> video -> length, date
+    QSet<QString> m_detailsAsked;            // channels whose missing details were asked for in this run
+    int m_unattendedWaits = 0;               // --update-all: half-seconds waited for Shorts' details at the end
     QPushButton* m_startBtn = nullptr;
     QPushButton* m_pauseBtn = nullptr;
     QPushButton* m_stopBtn = nullptr;

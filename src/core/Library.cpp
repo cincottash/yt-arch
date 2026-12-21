@@ -47,6 +47,7 @@ QString statusKey(Status s)
     case Status::Done: return QStringLiteral("done");
     case Status::Failed: return QStringLiteral("failed");
     case Status::Unavailable: return QStringLiteral("unavailable");
+    case Status::Deleted: return QStringLiteral("deleted");
     default: return QStringLiteral("none");   // waiting and downloading aren't kept between runs
     }
 }
@@ -56,6 +57,7 @@ Status statusFromKey(const QString& key)
     if (key == QLatin1String("done")) return Status::Done;
     if (key == QLatin1String("failed")) return Status::Failed;
     if (key == QLatin1String("unavailable")) return Status::Unavailable;
+    if (key == QLatin1String("deleted")) return Status::Deleted;
     return Status::None;
 }
 
@@ -203,6 +205,26 @@ int findExisting(Channel& c)
         }
     }
     return changed;
+}
+
+int findMissing(Channel& c)
+{
+    // The library folder itself out of reach (a drive unplugged, a share offline) isn't a deletion: nothing changes.
+    const QString root = c.options.folder;
+    if (root.isEmpty() || !QFileInfo(root).isDir()) return 0;
+    int n = 0;
+    for (Video& v : c.videos) {
+        if (v.status != Status::Done) continue;
+        if (!v.file.isEmpty() && QFileInfo::exists(v.file)) continue;
+        v.note = v.file.isEmpty() ? QStringLiteral("Deleted from the library folder. Tick it to download it again.")
+                                  : QStringLiteral("Deleted from the library folder (it was %1). Tick it to download it again.")
+                                        .arg(QDir::toNativeSeparators(v.file));
+        v.status = Status::Deleted;
+        v.chosen = false;
+        v.file.clear();
+        ++n;
+    }
+    return n;
 }
 
 void applyOutcome(Channel& c, const QString& videoId, const Outcome& o)

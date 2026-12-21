@@ -53,6 +53,11 @@ public:
     virtual void cancel(const QString& videoId) = 0;
     virtual void cancelAll() {}
 
+    // Look up the length and upload date of these videos, one by one: YouTube's Shorts tab lists neither
+    // (3Blue1Brown's 89 Shorts showed 0:00 and no date, 2026-12-20). detailsFound() for each one found, then
+    // detailsDone(). The sample engine has nothing to look up.
+    virtual void fetchDetails(const QString& channelId, const QStringList& videoIds) { emit detailsDone(channelId, 0); Q_UNUSED(videoIds); }
+
 signals:
     void lookedUp(const QString& url, const core::Channel& channel);
     void lookUpFailed(const QString& url, const QString& reason);
@@ -60,6 +65,8 @@ signals:
     void checkFailed(const QString& channelId, const QString& reason);
     void progress(const QString& videoId, qint64 done, qint64 total);
     void finished(const QString& videoId, const core::Outcome& outcome);
+    void detailsFound(const QString& channelId, const QString& videoId, int seconds, const QDate& uploaded);
+    void detailsDone(const QString& channelId, int found);
     void notice(const QString& text);          // something the user should know now (YouTube slowing down...)
     void detail(const QString& text);          // a line for the detailed Activity log
 
