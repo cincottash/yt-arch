@@ -157,7 +157,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
         QWidget* target = &w;
         SettingsDialog* dlg = nullptr;
         if (cli.isSet(QStringLiteral("settings-page"))) {
-            dlg = new SettingsDialog(s, true, {}, nullptr, nullptr, &w);
+            dlg = new SettingsDialog(s, true, {}, nullptr, nullptr, &w, w.shortcuts());
             dlg->setAttribute(Qt::WA_DontShowOnScreen);
             dlg->showPage(SettingsDialog::Page(cli.value(QStringLiteral("settings-page")).toInt()));
             dlg->show();

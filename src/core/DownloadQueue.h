@@ -28,6 +28,8 @@ public:
     int parallel() const { return m_parallel; }
     void setRetries(int n) { m_retries = qBound(0, n, 10); }        // a failed video is tried again this often
     void setPauseSeconds(int s) { m_pauseMs = qBound(0, s, 600) * 1000; }   // between two videos starting
+    void setSpeedWindow(int seconds);        // the speed shown is averaged over this long (View > Units)
+    int speedWindowSeconds() const { return int(m_speedWindowMs / 1000); }
     void start(const QList<Job>& jobs);
     void pause();                            // active downloads stop; their partial files stay for Resume
     void resume();
@@ -40,7 +42,7 @@ public:
     int remaining() const { return int(m_pending.size() + m_active.size()); }
     qint64 bytesTotal() const;               // estimated bytes of the whole run
     qint64 bytesDone() const;                // finished videos plus the active ones' progress
-    double speed() const;                    // bytes per second over the last few seconds (0 while paused)
+    double speed() const;                    // bytes per second over the speed window (0 while paused)
     qint64 secondsLeft() const;              // from the last two minutes' progress; -1 while unknown
     const QList<Active>& active() const { return m_active; }
 
@@ -61,6 +63,7 @@ private:
     int m_parallel = 2;
     int m_retries = 3;
     int m_pauseMs = 0;
+    qint64 m_speedWindowMs = 10000;
     QHash<QString, int> m_attempts;          // video id -> failed attempts in this run
     QElapsedTimer m_sinceStart;              // since the last video started (the pause between videos)
     QTimer m_pauseTimer;

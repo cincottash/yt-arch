@@ -1,7 +1,14 @@
 ﻿#include "Page.h"
 
+#include <QAbstractItemView>
 #include <QNetworkReply>
 #include <QProcess>
+
+void Page::unitsChanged()
+{
+    // Lists and tables ask their models again, which format with the units now chosen.
+    for (QAbstractItemView* v : findChildren<QAbstractItemView*>()) v->viewport()->update();
+}
 
 Page::~Page()
 {

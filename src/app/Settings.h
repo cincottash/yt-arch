@@ -27,8 +27,9 @@ struct Settings {
     bool alwaysOnTop = false;
     bool showThumbnails = true;          // the hovered video's picture beside the list
     int windowOpacity = 100;             // %
-    QString dataUnit = QStringLiteral("auto");    // auto, MB, GB
-    QString speedUnit = QStringLiteral("auto");   // auto, MB/s, Mbit/s
+    QString dataUnit = QStringLiteral("auto");    // auto, KB, MB, GB, TB
+    QString speedUnit = QStringLiteral("auto");   // auto, KB/s, MB/s, Mbit/s
+    int speedAverageSeconds = 10;                 // 5, 10, 30, 60: the download speed shown is averaged over this long
     QStringList showKinds = {QStringLiteral("video"), QStringLiteral("short"), QStringLiteral("stream")};
     QString uploadedRange = QStringLiteral("any");   // any, week, month, year
     QByteArray geometry;
@@ -116,9 +117,13 @@ struct Settings {
     void setPanelWidth(const QString& key, int px);
     // The saved order of a page's left or right column of cards (nullptr: a page without one).
     QStringList* cardOrder(const QString& page, bool left);
+    // Keyboard shortcuts changed from their defaults (Settings window, or a right-click on a menu command):
+    // "id=Ctrl+Shift+X" (Qt's portable text), "id=" for none.
+    QStringList shortcuts;
 
     bool load(const QString& path);
     bool save(const QString& path) const;
     void resetView();
-    void resetOptions();                 // everything the Settings window holds
+    void resetOptions();                 // everything the Settings window holds (the library folder stays)
+    void restoreOptions(const Settings& from);   // the Settings window's own fields back from a copy (its Cancel)
 };

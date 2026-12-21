@@ -29,6 +29,13 @@ QStringList wslArgs(const Options& o)
           << QStringLiteral("ssh -p %1 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15").arg(o.port);
     if (o.dryRun) a << QStringLiteral("--dry-run");
     if (o.removeSent) a << QStringLiteral("--remove-source-files");
+    for (QString rel : o.leaveOut) {
+        // Anchored at the folder sent; rsync's wildcard characters in a name are taken as they are.
+        rel = QDir::fromNativeSeparators(rel);
+        static const QRegularExpression wild(QStringLiteral("([*?\\[\\\\])"));
+        rel.replace(wild, QStringLiteral("\\\\1"));
+        a << QStringLiteral("--exclude=/") + rel;
+    }
     a << wslPath(o.source) + QLatin1Char('/');
     a << (remote ? o.destination : wslPath(o.destination)) + QLatin1Char('/');
     return a;

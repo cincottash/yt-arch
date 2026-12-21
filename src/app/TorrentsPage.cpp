@@ -4,6 +4,7 @@
 #include "BuiltinTorrents.h"
 #include "Cards.h"
 #include "FileDialogs.h"
+#include "MenuHelp.h"
 #include "Net.h"
 #include "QbtClient.h"
 #include "StagingPage.h"
@@ -463,13 +464,21 @@ QWidget* TorrentsPage::buildRight()
             m_table->selectionModel()->select(at, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
         if (selectedHashes().isEmpty()) return;
         QMenu m(this);
-        m.addAction(QStringLiteral("Pause"), this, [this] { act(QStringLiteral("pause")); });
-        m.addAction(QStringLiteral("Resume"), this, [this] { act(QStringLiteral("resume")); });
+        m.setToolTipsVisible(true);
+        const QString off = m_engine == m_lt ? QStringLiteral("Start the engine first.") : QStringLiteral("Connect to qBittorrent first.");
+        menus::setAvailable(m.addAction(QStringLiteral("Pause"), this, [this] { act(QStringLiteral("pause")); }), m_pauseBtn->isEnabled(),
+                            m_connected ? QStringLiteral("Already paused.") : off);
+        menus::setAvailable(m.addAction(QStringLiteral("Resume"), this, [this] { act(QStringLiteral("resume")); }), m_resumeBtn->isEnabled(),
+                            m_connected ? QStringLiteral("Not paused.") : off);
         m.addSeparator();
-        m.addAction(QStringLiteral("Open in Staging"), this, [this] { m_stagingBtn->click(); })->setEnabled(m_stagingBtn->isEnabled());
+        menus::setAvailable(m.addAction(QStringLiteral("Open in Staging"), this, [this] { m_stagingBtn->click(); }), m_stagingBtn->isEnabled(),
+                            m_connected ? QStringLiteral("Choose one torrent first.") : off);
         m.addSeparator();
-        m.addAction(QStringLiteral("Remove…"), this, &TorrentsPage::removeSelected);
+        // The Tools menu's own Remove… (its Delete key shown, and changeable with a right-click).
+        m.addAction(m_removeAct);
+        menus::setAvailable(m_removeAct, m_removeBtn->isEnabled(), off);
         m.exec(m_table->viewport()->mapToGlobal(pos));
+        menus::setAvailable(m_removeAct, true, QString());
     });
 
     lay->addWidget(m_cards->make(kActivity, &b), 1);
@@ -517,21 +526,35 @@ void TorrentsPage::buildMenu()
     m_menu->addSeparator();
     m_menu->addAction(QStringLiteral("&Pause"), this, [this] { act(QStringLiteral("pause")); });
     m_menu->addAction(QStringLiteral("R&esume"), this, [this] { act(QStringLiteral("resume")); });
-    m_menu->addAction(QStringLiteral("Re&move…"), this, &TorrentsPage::removeSelected);
+    m_removeAct = m_menu->addAction(QStringLiteral("Re&move…"), this, &TorrentsPage::removeSelected);
+    // Delete removes the chosen torrents while the list has the focus.
+    m_removeAct->setShortcut(QKeySequence(Qt::Key_Delete));
+    m_removeAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_table->addAction(m_removeAct);
     m_menu->addAction(QStringLiteral("Open in &Staging"), this, [this] { m_stagingBtn->click(); });
     m_menu->addSeparator();
     m_menu->addAction(QStringLiteral("Add .torrent &File…"), this, &TorrentsPage::addFile);
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
     connect(m_menu, &QMenu::aboutToShow, this, [this] {
         const QList<QAction*> a = m_menu->actions();
+        const QString off = m_engine == m_lt ? QStringLiteral("Start the engine first.") : QStringLiteral("Connect to qBittorrent first.");
         a.at(0)->setText(QLatin1Char('&') + m_connectBtn->text());
-        a.at(0)->setEnabled(!m_connecting);
-        a.at(1)->setEnabled(m_connected);
-        a.at(3)->setEnabled(m_pauseBtn->isEnabled());
-        a.at(4)->setEnabled(m_resumeBtn->isEnabled());
-        a.at(5)->setEnabled(m_removeBtn->isEnabled());
-        a.at(6)->setEnabled(m_stagingBtn->isEnabled());
-        a.at(8)->setEnabled(m_connected);
+        menus::setAvailable(a.at(0), !m_connecting, m_engine == m_lt ? QStringLiteral("The engine is starting.") : QStringLiteral("Connecting now."));
+        menus::setAvailable(a.at(1), m_connected, off);
+        const QList<QbtTorrent> sel = selectedTorrents();
+        const QString none = QStringLiteral("Choose torrents in the list first.");
+        menus::setAvailable(a.at(3), m_pauseBtn->isEnabled(), !m_connected ? off : sel.isEmpty() ? none : QStringLiteral("Already paused."));
+        menus::setAvailable(a.at(4), m_resumeBtn->isEnabled(), !m_connected ? off : sel.isEmpty() ? none : QStringLiteral("Not paused."));
+        menus::setAvailable(m_removeAct, m_removeBtn->isEnabled(), !m_connected ? off : none);
+        menus::setAvailable(a.at(6), m_stagingBtn->isEnabled(), !m_connected ? off : QStringLiteral("Choose one torrent first."));
+        menus::setAvailable(a.at(8), m_connected, off);
     });
+}
+
+void TorrentsPage::unitsChanged()
+{
+    Page::unitsChanged();
+    refresh();   // the totals line too (only while connected)
 }
 
 QString TorrentsPage::engineKey() const { return m_engine == m_lt ? QStringLiteral("builtin") : QStringLiteral("qbittorrent"); }

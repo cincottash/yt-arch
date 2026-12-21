@@ -3,11 +3,13 @@
 #include "AppData.h"
 #include "Cards.h"
 #include "ListTable.h"
+#include "MenuHelp.h"
 #include "Net.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -33,8 +35,11 @@
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTime>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -174,6 +179,16 @@ NetworkPage::NetworkPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     m_menu->addAction(QStringLiteral("&Disconnect VPN"), this, [this] { vpnConnect(false); });
     m_menu->addSeparator();
     m_menu->addAction(QStringLiteral("&Update DuckDNS Now"), this, &NetworkPage::duckUpdate);
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
+    connect(m_menu, &QMenu::aboutToShow, this, [this] {
+        const QList<QAction*> a = m_menu->actions();
+        const bool tool = !expressVpnTool().isEmpty();
+        const QString noTool = QStringLiteral("ExpressVPN's command-line tool wasn't found (it comes with the ExpressVPN app 12.69 or newer).");
+        menus::setAvailable(a.at(2), m_vpnConnect->isEnabled() && tool, !tool ? noTool : QStringLiteral("Already connected."));
+        menus::setAvailable(a.at(3), m_vpnDisconnect->isEnabled() && tool, !tool ? noTool : QStringLiteral("Not connected."));
+        menus::setAvailable(a.at(5), !m_duckDomains->text().trimmed().isEmpty() && !m_duckToken->text().trimmed().isEmpty(),
+                            QStringLiteral("Type the domain and the token in the DuckDNS card first."));
+    });
 }
 
 NetworkPage::~NetworkPage() = default;
@@ -314,6 +329,7 @@ QWidget* NetworkPage::buildRight()
         const QModelIndex at = m_devices->indexAt(pos);
         const int viewRow = at.isValid() ? at.row() : m_devices->rowAt(pos.y());
         if (viewRow < 0) return;
+        if (!m_devices->selectionModel()->isRowSelected(viewRow, {})) m_devices->selectRow(viewRow);   // the right-clicked row becomes the selection
         auto* sort = static_cast<QSortFilterProxyModel*>(m_devices->model());
         const int row = sort->mapToSource(sort->index(viewRow, 0)).row();
         const QString ip = m_deviceModel->item(row, 1)->text();
@@ -331,6 +347,44 @@ QWidget* NetworkPage::buildRight()
     m_hosts->setColumns({QStringLiteral("network_hosts"), {280, 220, 180, 70}, 0, 200, 50, 0, Qt::AscendingOrder},
                         &m_s.networkHostsTableState, &m_s.tablesKeepWidths);
     connect(m_hosts, &ListTable::columnsChanged, this, &NetworkPage::saveSettingsSoon);
+    m_hosts->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_hosts, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int viewRow = m_hosts->rowAt(pos.y());
+        if (viewRow < 0) return;
+        if (!m_hosts->selectionModel()->isRowSelected(viewRow, {})) m_hosts->selectRow(viewRow);   // the right-clicked row becomes the selection
+        // The view's rows are sorted: each is mapped to the model's row first.
+        auto* sort = static_cast<QSortFilterProxyModel*>(m_hosts->model());
+        auto cell = [this, sort](int view, int col) -> QStandardItem* {
+            return m_hostModel->item(sort->mapToSource(sort->index(view, 0)).row(), col);
+        };
+        QList<int> rows;
+        for (const QModelIndex& i : m_hosts->selectionModel()->selectedRows()) rows << i.row();
+        std::sort(rows.begin(), rows.end());
+        QStringList domains, addresses;
+        for (int r : std::as_const(rows)) {
+            const QString d = cell(r, 0) ? cell(r, 0)->text() : QString();
+            for (const QString& one : d.split(QStringLiteral(", "), Qt::SkipEmptyParts)) domains << one.trimmed();
+            if (cell(r, 1)) addresses << cell(r, 1)->text();
+        }
+        // The right-clicked host's first domain, with https when it has a certificate.
+        const QString first = cell(viewRow, 0) ? cell(viewRow, 0)->text().section(QStringLiteral(", "), 0, 0).trimmed() : QString();
+        const bool ssl = cell(viewRow, 2) && cell(viewRow, 2)->text() != QLatin1String("None");
+        QMenu m(this);
+        m.setToolTipsVisible(true);
+        menus::setAvailable(m.addAction(domains.size() == 1 ? QStringLiteral("Copy Domain") : QStringLiteral("Copy Domains"), this,
+                                        [domains] { QApplication::clipboard()->setText(domains.join(QLatin1Char('\n'))); }),
+                            !domains.isEmpty(), QStringLiteral("No domain listed."));
+        menus::setAvailable(m.addAction(addresses.size() == 1 ? QStringLiteral("Copy Address") : QStringLiteral("Copy Addresses"), this,
+                                        [addresses] { QApplication::clipboard()->setText(addresses.join(QLatin1Char('\n'))); }),
+                            !addresses.isEmpty(), QStringLiteral("No address listed."));
+        m.addSeparator();
+        QAction* open = m.addAction(QStringLiteral("Open in Browser"), this, [first, ssl] {
+            QDesktopServices::openUrl(QUrl((ssl ? QStringLiteral("https://") : QStringLiteral("http://")) + first));
+        });
+        menus::setAvailable(open, !first.isEmpty(), QStringLiteral("No domain listed."),
+                            first.isEmpty() ? QString() : (ssl ? QStringLiteral("https://") : QStringLiteral("http://")) + first);
+        m.exec(m_hosts->viewport()->mapToGlobal(pos));
+    });
     b->addWidget(m_hosts, 1);
     m_hostsEmpty = new QLabel(m_hosts->viewport());
     for (QLabel* l : {m_devicesEmpty, m_hostsEmpty}) {

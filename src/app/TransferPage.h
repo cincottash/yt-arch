@@ -43,6 +43,7 @@ public:
     void setActivityShown(bool shown) override;
     bool activityShown() const override;
     void resetView() override;
+    void unitsChanged() override;
     void selectAll() override;
     bool canClose() override;
     void saveState() override;
@@ -53,6 +54,7 @@ public:
     void listFiles();
     void start(bool dryRun, bool ask = true);
     void stop();
+    void leaveOutSelected();                // Remove from the List: the chosen files aren't sent (until Refresh)
     bool running() const { return m_running; }
     static bool wslAvailable();
 
@@ -72,6 +74,8 @@ private:
     void startSftp();
     void onRsyncOutput();
     void markSent(const QString& relative);
+    void fileMenu(const QPoint& pos);       // the file list's right-click menu
+    void showSummary();                     // "3 files, 1.2 GB, in D:\…"
     void done(bool ok, const QString& message, bool dryRun);
     const core::SshProfile* server() const;
     void saveSettingsSoon();
@@ -93,6 +97,7 @@ private:
     QByteArray m_buf;
     QString m_lastError;
     QStringList m_wouldSend;
+    QStringList m_leftOut;                  // taken out of the list: rsync leaves them out too
     qint64 m_total = 0;
 
     QScrollArea* m_leftScroll = nullptr;

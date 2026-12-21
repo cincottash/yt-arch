@@ -4,6 +4,7 @@
 #include "Cards.h"
 #include "FileDialogs.h"
 #include "ListTable.h"
+#include "MenuHelp.h"
 #include "Themes.h"
 #include "core/Format.h"
 #include "core/Imdb.h"
@@ -604,19 +605,38 @@ void StagingPage::buildMenu()
     });
     choose->setShortcut(QKeySequence(QStringLiteral("Ctrl+M")));
     m_menu->addSeparator();
-    m_menu->addAction(QStringLiteral("Open &Staging Folder"), this, [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(stagingFolder())); });
-    m_menu->addAction(QStringLiteral("Open Ready &Folder"), this, [this] {
+    QAction* openStaging = m_menu->addAction(QStringLiteral("Open &Staging Folder"), this, [this] {
+        if (QFileInfo(stagingFolder()).isDir()) QDesktopServices::openUrl(QUrl::fromLocalFile(stagingFolder()));
+    });
+    QAction* openReady = m_menu->addAction(QStringLiteral("Open Ready &Folder"), this, [this] {
         if (QFileInfo(readyFolder()).isDir()) QDesktopServices::openUrl(QUrl::fromLocalFile(readyFolder()));
-        else log(QStringLiteral("%1 doesn't exist yet: Add to Ready Folder makes it.").arg(QDir::toNativeSeparators(readyFolder())));
     });
     m_menu->addSeparator();
-    m_menu->addAction(QStringLiteral("Download IMDb &Titles…"), this, &StagingPage::downloadImdb);
-    connect(m_menu, &QMenu::aboutToShow, this, [this, refresh, add, choose] {
-        refresh->setEnabled(m_refreshBtn->isEnabled());
-        add->setEnabled(m_addBtn->isEnabled());
-        choose->setEnabled(!selectedSourceRows().isEmpty() && !m_working);
-        m_menu->actions().at(2)->setEnabled(m_undoBtn->isEnabled());
+    QAction* imdb = m_menu->addAction(QStringLiteral("Download IMDb &Titles…"), this, &StagingPage::downloadImdb);
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
+    connect(m_menu, &QMenu::aboutToShow, this, [this, refresh, add, choose, openStaging, openReady, imdb] {
+        const QString busy = QStringLiteral("Wait for the files being made, or stop them.");
+        menus::setAvailable(refresh, m_refreshBtn->isEnabled(), busy);
+        menus::setAvailable(add, m_addBtn->isEnabled(), m_working ? busy : m_note->text().isEmpty() ? QStringLiteral("Nothing to add.") : m_note->text());
+        menus::setAvailable(choose, !selectedSourceRows().isEmpty() && !m_working,
+                            m_working ? busy : QStringLiteral("Choose a file in the list first."));
+        menus::setAvailable(m_menu->actions().at(2), m_undoBtn->isEnabled(), m_working ? busy : QStringLiteral("Nothing to undo yet."));
+        const QString staging = stagingFolder();
+        menus::setAvailable(openStaging, QFileInfo(staging).isDir(),
+                            staging.isEmpty() ? QStringLiteral("No staging folder chosen yet.")
+                                              : QStringLiteral("%1 doesn't exist.").arg(QDir::toNativeSeparators(staging)));
+        const QString ready = readyFolder();
+        menus::setAvailable(openReady, QFileInfo(ready).isDir(),
+                            ready.isEmpty() ? QStringLiteral("No staging folder chosen yet.")
+                                            : QStringLiteral("%1 doesn't exist yet: Add to Ready Folder makes it.").arg(QDir::toNativeSeparators(ready)));
+        menus::setAvailable(imdb, !m_imdbBusy, QStringLiteral("IMDb's title list is being downloaded."));
     });
+}
+
+void StagingPage::unitsChanged()
+{
+    Page::unitsChanged();
+    updateSummary();
 }
 
 QString StagingPage::stagingFolder() const
@@ -971,21 +991,23 @@ void StagingPage::rowMenu(const QPoint& pos)
     if (rows.isEmpty()) return;
     const StagingRow* first = m_model->at(rows.first());
     QMenu m(this);
-    m.addAction(QStringLiteral("Choose Match…"), this, [this, rows] { chooseMatch(rows.first()); })->setEnabled(!m_working);
+    m.setToolTipsVisible(true);
+    menus::setAvailable(m.addAction(QStringLiteral("Choose Match…"), this, [this, rows] { chooseMatch(rows.first()); }), !m_working,
+                        QStringLiteral("Wait for the files being made, or stop them."));
     int in = 0;
     for (int r : rows) in += m_model->at(r)->included;
-    m.addAction(QStringLiteral("Leave Out"), this, [this, rows] {
+    menus::setAvailable(m.addAction(QStringLiteral("Leave Out"), this, [this, rows] {
         for (int r : rows) m_model->setData(m_model->index(r, StagingModel::File), Qt::Unchecked, Qt::CheckStateRole);
-    })->setEnabled(in > 0);
-    m.addAction(QStringLiteral("Include"), this, [this, rows] {
+    }), in > 0, rows.size() == 1 ? QStringLiteral("Already left out.") : QStringLiteral("All already left out."));
+    menus::setAvailable(m.addAction(QStringLiteral("Include"), this, [this, rows] {
         for (int r : rows) m_model->setData(m_model->index(r, StagingModel::File), Qt::Checked, Qt::CheckStateRole);
-    })->setEnabled(in < rows.size());
+    }), in < rows.size(), rows.size() == 1 ? QStringLiteral("Already included.") : QStringLiteral("All already included."));
     m.addSeparator();
     const QString path = first->file.path;
     m.addAction(QStringLiteral("Show in Folder"), this, [path] { QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath())); });
     const QString target = first->target;
-    m.addAction(QStringLiteral("Copy New Name"), this, [target] { QApplication::clipboard()->setText(QDir::toNativeSeparators(target)); })
-        ->setEnabled(!target.isEmpty());
+    menus::setAvailable(m.addAction(QStringLiteral("Copy New Name"), this, [target] { QApplication::clipboard()->setText(QDir::toNativeSeparators(target)); }),
+                        !target.isEmpty(), QStringLiteral("No new name yet: choose a match first."));
     if (!first->match.imdbId.isEmpty()) {
         const QString id = first->match.imdbId;
         m.addAction(QStringLiteral("Open on IMDb"), this, [id] { QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.imdb.com/title/%1/").arg(id))); });

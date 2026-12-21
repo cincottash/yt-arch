@@ -65,6 +65,8 @@ void fields(Settings& s, F&& f)
     f("window_opacity", s.windowOpacity);
     f("data_unit", s.dataUnit);
     f("speed_unit", s.speedUnit);
+    f("speed_average_seconds", s.speedAverageSeconds);
+    f("shortcuts", s.shortcuts);
     f("show_kinds", s.showKinds);
     f("uploaded_range", s.uploadedRange);
     f("geometry", s.geometry);
@@ -146,8 +148,9 @@ bool Settings::load(const QString& path)
     pauseSeconds = qBound(0, pauseSeconds, 600);
     retries = qBound(0, retries, 10);
     autoCheckHours = qBound(1, autoCheckHours, 168);
-    pick(dataUnit, {QStringLiteral("auto"), QStringLiteral("MB"), QStringLiteral("GB")}, d.dataUnit);
-    pick(speedUnit, {QStringLiteral("auto"), QStringLiteral("MB/s"), QStringLiteral("Mbit/s")}, d.speedUnit);
+    pick(dataUnit, {QStringLiteral("auto"), QStringLiteral("KB"), QStringLiteral("MB"), QStringLiteral("GB"), QStringLiteral("TB")}, d.dataUnit);
+    pick(speedUnit, {QStringLiteral("auto"), QStringLiteral("KB/s"), QStringLiteral("MB/s"), QStringLiteral("Mbit/s")}, d.speedUnit);
+    pick(speedAverageSeconds, {5, 10, 30, 60}, d.speedAverageSeconds);
     pick(uploadedRange, {QStringLiteral("any"), QStringLiteral("week"), QStringLiteral("month"), QStringLiteral("year")}, d.uploadedRange);
     pick(startWith, {QStringLiteral("all"), QStringLiteral("newest10"), QStringLiteral("newest50"), QStringLiteral("none")}, d.startWith);
     pick(afterDownload, {QStringLiteral("nothing"), QStringLiteral("quit"), QStringLiteral("sleep"), QStringLiteral("shutdown")}, d.afterDownload);
@@ -193,6 +196,7 @@ void Settings::resetView()
     windowOpacity = d.windowOpacity;
     dataUnit = d.dataUnit;
     speedUnit = d.speedUnit;
+    speedAverageSeconds = d.speedAverageSeconds;
     showKinds = d.showKinds;
     uploadedRange = d.uploadedRange;
     tableState.clear();
@@ -252,9 +256,39 @@ void Settings::resetOptions()
     retries = d.retries;
     autoCheck = d.autoCheck;
     autoCheckHours = d.autoCheckHours;
-    afterDownload = d.afterDownload;
     jellyfinRefresh = d.jellyfinRefresh;
     jellyfinUrl = d.jellyfinUrl;
     cookiesBrowser = d.cookiesBrowser;
     autoUpdateTools = d.autoUpdateTools;
+    shortcuts = d.shortcuts;
+}
+
+void Settings::restoreOptions(const Settings& b)
+{
+    // Only what the Settings window edits: the rest (the torrent engine's port, the servers, card orders, ...) may
+    // have been changed elsewhere meanwhile and stays.
+    defaults.folder = b.defaults.folder;
+    defaults.naming = b.defaults.naming;
+    defaults.quality = b.defaults.quality;
+    defaults.format = b.defaults.format;
+    defaults.subtitles = b.defaults.subtitles;
+    defaults.sponsors = b.defaults.sponsors;
+    defaults.newKinds = b.defaults.newKinds;
+    defaults.keepNewest = b.defaults.keepNewest;
+    writeNfo = b.writeNfo;
+    saveArt = b.saveArt;
+    embedChapters = b.embedChapters;
+    embedSubtitles = b.embedSubtitles;
+    startWith = b.startWith;
+    parallel = b.parallel;
+    limitMBps = b.limitMBps;
+    pauseSeconds = b.pauseSeconds;
+    retries = b.retries;
+    autoCheck = b.autoCheck;
+    autoCheckHours = b.autoCheckHours;
+    jellyfinRefresh = b.jellyfinRefresh;
+    jellyfinUrl = b.jellyfinUrl;
+    cookiesBrowser = b.cookiesBrowser;
+    autoUpdateTools = b.autoUpdateTools;
+    shortcuts = b.shortcuts;
 }

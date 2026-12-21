@@ -4,27 +4,36 @@
 #include "Choices.h"
 #include "FileDialogs.h"
 #include "Net.h"
+#include "Shortcuts.h"
 #include "Tools.h"
 #include "core/Library.h"
 #include "core/Naming.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHash>
 #include <QStyle>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace {
 
@@ -100,8 +109,10 @@ const QList<QPair<QString, QString>>& sponsorChoices()
     return s;
 }
 
-SettingsDialog::SettingsDialog(Settings& s, bool sample, std::function<void()> onChange, Tools* tools, Net* net, QWidget* parent)
-    : QDialog(parent), m_s(s), m_snapshot(s), m_sample(sample), m_changed(std::move(onChange)), m_tools(tools), m_net(net)
+SettingsDialog::SettingsDialog(Settings& s, bool sample, std::function<void()> onChange, Tools* tools, Net* net, QWidget* parent,
+                               Shortcuts* shortcuts)
+    : QDialog(parent), m_s(s), m_snapshot(s), m_sample(sample), m_changed(std::move(onChange)), m_tools(tools), m_net(net),
+      m_shortcuts(shortcuts)
 {
     if (!m_sample) m_key = m_keyAtStart = secrets::load();
     setWindowTitle(QStringLiteral("Settings"));
@@ -113,24 +124,99 @@ SettingsDialog::SettingsDialog(Settings& s, bool sample, std::function<void()> o
     m_tabs->addTab(jellyfinPage(), QStringLiteral("Jellyfin Server"));
     m_tabs->addTab(signInPage(), QStringLiteral("YouTube Sign-In"));
     m_tabs->addTab(toolsPage(), QStringLiteral("Download Tools"));
+    m_tabs->addTab(shortcutsPage(), QStringLiteral("Keyboard Shortcuts"));
     lay->addWidget(m_tabs, 1);
+    m_message = new QLabel;
+    m_message->setWordWrap(true);
+    m_message->hide();
+    lay->addWidget(m_message);
+    connect(m_tabs, &QTabWidget::currentChanged, m_message, &QWidget::hide);
+    // Reset to Defaults… at the left, OK and Cancel at the right. What Reset does, Cancel undoes too.
+    auto* bottom = new QHBoxLayout;
+    auto* reset = new QPushButton(QStringLiteral("Reset to Defaults…"));
+    reset->setObjectName(QStringLiteral("resetDefaults"));
+    reset->setToolTip(QStringLiteral("Every option in this window goes back to its default, keyboard shortcuts included. The "
+                                     "library folder, a saved Jellyfin key and the download tools stay."));
+    connect(reset, &QPushButton::clicked, this, [this] { resetToDefaults(true); });
+    bottom->addWidget(reset);
+    bottom->addStretch(1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Cancel)->setToolTip(
-        QStringLiteral("Puts back the settings as they were when this window opened."));
+        QStringLiteral("Puts back the settings as they were when this window opened. A saved Jellyfin key and downloaded "
+                       "tools stay."));
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    lay->addWidget(buttons);
-    resize(640, 520);
+    bottom->addWidget(buttons);
+    lay->addLayout(bottom);
+    resize(860, 560);   // the seven pages' names in one row
 }
 
 void SettingsDialog::showPage(Page p) { m_tabs->setCurrentIndex(int(p)); }
 
 void SettingsDialog::reject()
 {
-    m_s = m_snapshot;
+    // Only what this window edits goes back: what another page saved meanwhile (the built-in torrent engine's port,
+    // the server list, card orders) stays.
+    const bool keysChanged = m_s.shortcuts != m_snapshot.shortcuts;
+    m_s.restoreOptions(m_snapshot);
+    if (m_shortcuts && keysChanged) m_shortcuts->reload();
     if (m_changed) m_changed();
     QDialog::reject();
 }
+
+void SettingsDialog::resetToDefaults(bool ask)
+{
+    if (ask) {
+        QMessageBox box(QMessageBox::Question, QStringLiteral("Reset to Defaults"),
+                        QStringLiteral("Put every option in this window back to its default?"), QMessageBox::NoButton, this);
+        box.setInformativeText(QStringLiteral("Keyboard shortcuts too. The library folder, the channels and their own options, "
+                                              "a saved Jellyfin key and the download tools stay as they are. Cancel in this "
+                                              "window still puts everything back."));
+        QPushButton* go = box.addButton(QStringLiteral("Reset to Defaults"), QMessageBox::AcceptRole);
+        box.addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() != go) return;
+    }
+    const bool keysChanged = !m_s.shortcuts.isEmpty();
+    m_s.resetOptions();
+    if (m_shortcuts && keysChanged) m_shortcuts->reload();
+    rebuildPages();
+    changed();
+    showMessage(QStringLiteral("Every option in this window is back to its default. Cancel puts them back."));
+}
+
+void SettingsDialog::rebuildPages()
+{
+    const int at = m_tabs->currentIndex();
+    const QSignalBlocker block(m_tabs);
+    using Builder = QWidget* (SettingsDialog::*)();
+    const QList<Builder> builders = {&SettingsDialog::libraryPage, &SettingsDialog::newChannelsPage, &SettingsDialog::downloadsPage,
+                                     &SettingsDialog::jellyfinPage, &SettingsDialog::signInPage};
+    for (int i = 0; i < builders.size(); ++i) {
+        QWidget* old = m_tabs->widget(i);
+        const QString title = m_tabs->tabText(i);
+        m_tabs->removeTab(i);
+        delete old;
+        m_tabs->insertTab(i, (this->*builders.at(i))(), title);
+    }
+    if (m_autoUpdate) {
+        const QSignalBlocker b(m_autoUpdate);
+        m_autoUpdate->setChecked(m_s.autoUpdateTools);
+    }
+    fillShortcuts();
+    m_tabs->setCurrentIndex(at);
+}
+
+void SettingsDialog::showMessage(const QString& text, bool problem)
+{
+    m_message->setText(text);
+    m_message->setProperty("tone", problem ? QStringLiteral("err") : QString());
+    m_message->style()->unpolish(m_message);
+    m_message->style()->polish(m_message);
+    m_message->show();
+}
+
+QString SettingsDialog::message() const { return m_message->isHidden() ? QString() : m_message->text(); }
 
 void SettingsDialog::changed()
 {
@@ -384,7 +470,9 @@ QWidget* SettingsDialog::jellyfinPage()
         result->setProperty("tone", QString());
         result->setText(QStringLiteral("Connecting…"));
         result->style()->polish(result);
-        m_net->jellyfinTest(url->text(), m_key, [test, result](bool ok, const QString& msg) {
+        // The page may have been made again meanwhile (Reset to Defaults…): its old controls are gone then.
+        m_net->jellyfinTest(url->text(), m_key, [test = QPointer<QPushButton>(test), result = QPointer<QLabel>(result)](bool ok, const QString& msg) {
+            if (!test || !result) return;
             test->setEnabled(true);
             result->setProperty("tone", ok ? QString() : QStringLiteral("err"));
             result->setText(msg);
@@ -493,6 +581,7 @@ QWidget* SettingsDialog::toolsPage()
     }
     v->addWidget(row({update, status}));
     auto* autoUpdate = new QCheckBox(QStringLiteral("Keep yt-dlp Up to Date"));
+    m_autoUpdate = autoUpdate;
     autoUpdate->setChecked(m_s.autoUpdateTools);
     autoUpdate->setToolTip(QStringLiteral("YouTube changes often and yt-dlp follows within days: a check for a newer "
                                           "yt-dlp before each download run."));
@@ -501,4 +590,133 @@ QWidget* SettingsDialog::toolsPage()
     v->addWidget(note(QStringLiteral("Kept in: ") + QDir::toNativeSeparators(QDir(appdata::folder()).filePath(QStringLiteral("tools")))));
     v->addStretch();
     return page;
+}
+
+QWidget* SettingsDialog::shortcutsPage()
+{
+    auto* page = new QWidget;
+    auto* v = new QVBoxLayout(page);
+    v->setSpacing(10);
+    v->addWidget(heading(QStringLiteral("KEYBOARD SHORTCUTS")));
+    if (!m_shortcuts) {
+        v->addWidget(note(QStringLiteral("Keyboard shortcuts are changed in the main window's Settings window.")));
+        v->addStretch();
+        return page;
+    }
+    v->addWidget(note(QStringLiteral("Click a shortcut and press the new keys; the clear button removes it. In the menus, "
+                                     "right-click a command to change its shortcut there. A page's commands work only while "
+                                     "that page is shown, so two pages may use the same keys.")));
+    m_keySearch = new QLineEdit;
+    m_keySearch->setPlaceholderText(QStringLiteral("Search Commands"));
+    m_keySearch->setClearButtonEnabled(true);
+    v->addWidget(m_keySearch);
+    connect(m_keySearch, &QLineEdit::textChanged, this, &SettingsDialog::filterShortcuts);
+    m_keyList = new QTreeWidget;
+    m_keyList->setColumnCount(2);
+    m_keyList->setHeaderLabels({QStringLiteral("Command"), QStringLiteral("Shortcut")});
+    m_keyList->setRootIsDecorated(false);
+    m_keyList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_keyList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_keyList->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_keyList->header()->resizeSection(1, 220);
+    m_keyList->header()->setStretchLastSection(false);
+    v->addWidget(m_keyList, 1);
+    auto* resetKeys = new QPushButton(QStringLiteral("Reset Shortcuts"));
+    resetKeys->setToolTip(QStringLiteral("Every command gets its original keys back."));
+    connect(resetKeys, &QPushButton::clicked, this, [this] {
+        m_shortcuts->resetAll();
+        fillShortcuts();
+        showMessage(QStringLiteral("Every command has its original keys again. Cancel puts them back."));
+    });
+    v->addWidget(row({resetKeys}));
+    fillShortcuts();
+    return page;
+}
+
+void SettingsDialog::fillShortcuts()
+{
+    if (!m_shortcuts || !m_keyList) return;
+    m_keyList->clear();
+    // Grouped as the menus are, in their order: a heading for each menu, then its commands.
+    std::vector<Command*> sorted;
+    QHash<QString, int> begins;
+    for (const auto& c : m_shortcuts->commands()) {
+        if (!c->action) continue;
+        sorted.push_back(c.get());
+        if (!begins.contains(c->group) || c->order < begins.value(c->group)) begins.insert(c->group, c->order);
+    }
+    std::stable_sort(sorted.begin(), sorted.end(), [&begins](const Command* a, const Command* b) {
+        const int ga = begins.value(a->group), gb = begins.value(b->group);
+        return ga != gb ? ga < gb : a->order < b->order;
+    });
+    QString group;
+    for (Command* c : sorted) {
+        if (c->group != group) {
+            group = c->group;
+            auto* head = new QTreeWidgetItem(m_keyList, {group.toUpper()});
+            head->setFirstColumnSpanned(true);
+            head->setFlags(Qt::ItemIsEnabled);
+            head->setData(0, Qt::UserRole + 1, QStringLiteral("group"));
+            QFont f = m_keyList->font();
+            f.setPointSizeF(f.pointSizeF() * 0.86);
+            f.setWeight(QFont::DemiBold);
+            f.setLetterSpacing(QFont::AbsoluteSpacing, 1);
+            head->setFont(0, f);
+            head->setForeground(0, palette().color(QPalette::PlaceholderText));
+        }
+        auto* it = new QTreeWidgetItem(m_keyList, {c->label});
+        it->setData(0, Qt::UserRole, c->id);
+        if (!c->scope.isEmpty()) it->setToolTip(0, QStringLiteral("Works while its page is shown."));
+        auto* edit = new QKeySequenceEdit(c->keys);
+        edit->setMaximumSequenceLength(1);
+        edit->setClearButtonEnabled(true);
+        // Qt's own hint is "Press shortcut": in Title Case, like every label.
+        if (auto* box = edit->findChild<QLineEdit*>()) box->setPlaceholderText(QStringLiteral("Press a Shortcut"));
+        edit->setProperty("commandId", c->id);
+        it->setSizeHint(1, QSize(220, edit->sizeHint().height() + 6));
+        m_keyList->setItemWidget(it, 1, edit);
+        const QString id = c->id;
+        connect(edit, &QKeySequenceEdit::editingFinished, this, [this, edit, id] {
+            const QString err = m_shortcuts->set(id, edit->keySequence());
+            if (err.isEmpty()) {
+                m_message->hide();
+                return;
+            }
+            showMessage(err, true);
+            if (Command* back = m_shortcuts->find(id)) {
+                const QSignalBlocker b(edit);
+                edit->setKeySequence(back->keys);   // the keys it still has
+            }
+        });
+        connect(edit, &QKeySequenceEdit::keySequenceChanged, this, [this, id](const QKeySequence& k) {
+            if (k.isEmpty()) m_shortcuts->set(id, k);   // the clear button
+        });
+    }
+    filterShortcuts();
+}
+
+void SettingsDialog::filterShortcuts()
+{
+    if (!m_keyList) return;
+    // The commands whose name has every word typed; a heading shows while one of its commands does.
+    const QStringList words = m_keySearch ? m_keySearch->text().split(QLatin1Char(' '), Qt::SkipEmptyParts) : QStringList();
+    QTreeWidgetItem* head = nullptr;
+    bool any = false;
+    auto close = [&] {
+        if (head) head->setHidden(!any);
+    };
+    for (int i = 0; i < m_keyList->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* it = m_keyList->topLevelItem(i);
+        if (it->data(0, Qt::UserRole + 1).toString() == QLatin1String("group")) {
+            close();
+            head = it;
+            any = false;
+            continue;
+        }
+        bool show = true;
+        for (const QString& w : words) show = show && it->text(0).contains(w, Qt::CaseInsensitive);
+        it->setHidden(!show);
+        any = any || show;
+    }
+    close();
 }
