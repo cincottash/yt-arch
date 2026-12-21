@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=yt-arch
+Comment=Download YouTube channels into a Jellyfin library
+Exec=yt-arch
+Icon=yt-arch
+Categories=AudioVideo;Network;
+Terminal=false
