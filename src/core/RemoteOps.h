@@ -39,6 +39,8 @@ QList<Props> parseProps(const QString& output);
 // "FAIL\t<from>" for each that didn't work; exit code 1 then.
 QString copyPairsCommand(const QList<QPair<QString, QString>>& pairs);
 QString movePairsCommand(const QList<QPair<QString, QString>>& pairs);
+// Undo's moves: each only where nothing is at the target now (a file made there since is never written over).
+QString moveBackCommand(const QList<QPair<QString, QString>>& pairs);
 // Which of these names are already in the folder: prints each one found on its own line.
 QString existingCommand(const QString& folder, const QStringList& names);
 // "Movie.mkv" -> "Movie (Copy).mkv", then "Movie (Copy 2).mkv" ...; or "Movie (2).mkv" ... (keepBoth): the first

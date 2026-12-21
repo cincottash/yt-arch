@@ -253,6 +253,7 @@ void ServerPage::transferItems(const QStringList& sources, const QString& destFo
         }
         QStringList taken = names;
         QList<QPair<QString, QString>> pairs;
+        QSet<QString> replacing;   // targets that were there already (Replace): never undone, see below
         int clashes = 0;
         for (const QString& s : sources)
             if (core::parentRemote(s) != destFolder && names.contains(baseName(s))) ++clashes;
@@ -274,6 +275,8 @@ void ServerPage::transferItems(const QStringList& sources, const QString& destFo
                     const QString n = remote::freeName(name, taken, dirs.contains(s), false);
                     taken << n;
                     to = core::joinRemote(destFolder, n);
+                } else {
+                    replacing << to;
                 }
             }
             pairs << qMakePair(s, to);
@@ -284,13 +287,19 @@ void ServerPage::transferItems(const QStringList& sources, const QString& destFo
         }
         const QString what = QStringLiteral("%1 %2 to %3").arg(move ? QStringLiteral("Moving") : QStringLiteral("Copying"), items(pairs.size()), destFolder);
         p->runJob({what, move ? remote::movePairsCommand(pairs) : remote::copyPairsCommand(pairs)},
-                  [self, pairs, move, what](int code, const QString& out, const QString&) {
+                  [self, pairs, move, what, replacing](int code, const QString& out, const QString&) {
                       if (!self) return;
                       ServerPage* q = self;
                       const QStringList failed = failedLines(out);
+                      // Undo never takes in what was there before: a target that was replaced (a folder merged
+                      // into one of the same name) isn't moved back or sent to the Trash, since it holds files that
+                      // were there first.
                       QList<QPair<QString, QString>> done;
                       for (const auto& pr : pairs)
-                          if (!failed.contains(pr.first)) done << pr;
+                          if (!failed.contains(pr.first) && !replacing.contains(pr.second)) done << pr;
+                      if (!replacing.isEmpty())
+                          q->log(QStringLiteral("Undo isn't offered for the %1 that replaced others (what was there before would go with them).")
+                                     .arg(items(replacing.size())));
                       if (!done.isEmpty())
                           q->m_undo << UndoStep{move ? UndoStep::Move : UndoStep::Copy, done, {},
                                                 QStringLiteral("%1 of %2").arg(move ? QStringLiteral("Move") : QStringLiteral("Copy"), items(done.size()))};
@@ -737,7 +746,8 @@ void ServerPage::undo()
     case UndoStep::Move: {
         QList<QPair<QString, QString>> back;
         for (auto it = step.pairs.crbegin(); it != step.pairs.crend(); ++it) back << qMakePair(it->second, it->first);
-        runJob({QStringLiteral("Undoing %1").arg(step.text), remote::movePairsCommand(back)}, refresh);
+        // Never over something that's at the old place now: that one is left, and the log says so.
+        runJob({QStringLiteral("Undoing %1").arg(step.text), remote::moveBackCommand(back)}, refresh);
         break;
     }
     case UndoStep::Copy: {   // the copies go to the Trash (never deleted outright)

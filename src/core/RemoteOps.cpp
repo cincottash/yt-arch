@@ -124,6 +124,14 @@ QString movePairsCommand(const QList<QPair<QString, QString>>& pairs)
     return QStringLiteral("s=0; %1; exit $s").arg(parts.join(QStringLiteral("; ")));
 }
 
+QString moveBackCommand(const QList<QPair<QString, QString>>& pairs)
+{
+    QStringList parts;
+    for (const auto& [from, to] : pairs)
+        parts << QStringLiteral("{ [ ! -e %2 ] && [ ! -L %2 ] && mv -T -- %1 %2; } || { echo \"FAIL\\t\"%1; s=1; }").arg(q(from), q(to));
+    return QStringLiteral("s=0; %1; exit $s").arg(parts.join(QStringLiteral("; ")));
+}
+
 QString existingCommand(const QString& folder, const QStringList& names)
 {
     return QStringLiteral("cd -- %1 && for n in %2; do if [ -e \"$n\" ] || [ -L \"$n\" ]; then printf '%s\\n' \"$n\"; fi; done")
