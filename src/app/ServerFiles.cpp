@@ -19,6 +19,8 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QInputDialog>
+#include <QLinearGradient>
+#include <QPainter>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -28,7 +30,11 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSet>
+#include <QHeaderView>
+#include <QSplitter>
 #include <QStandardPaths>
+#include <QStyle>
+#include <QToolButton>
 #include <QUrl>
 
 using core::RemoteEntry;
@@ -1191,6 +1197,98 @@ void ServerPage::updateStatusLine()
     }
     if (m_freeBytes >= 0 && m_view == View::Folder) parts << QStringLiteral("%1 free of %2").arg(core::fmt::size(m_freeBytes), core::fmt::size(m_diskTotal));
     m_summary->setText(parts.join(QStringLiteral(" · ")));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// README pictures
+
+void ServerPage::showSampleForScreenshot()
+{
+    m_path = QStringLiteral("/srv/media/Movies");
+    m_home = QStringLiteral("/home/jellyfin");
+    if (core::SshProfile* p = editableProfile()) {
+        p->pinned = {QStringLiteral("/srv/media/TV"), QStringLiteral("/srv/downloads")};
+        p->recent = {QStringLiteral("/srv/media/Movies"), QStringLiteral("/srv/media")};
+    }
+    const QDateTime base = QDateTime(QDate(2026, 12, 14), QTime(21, 12));
+    QList<RemoteEntry> e;
+    auto add = [&](const QString& name, bool dir, qint64 size, int daysAgo) {
+        RemoteEntry x;
+        x.name = name;
+        x.isDir = dir;
+        x.size = size;
+        x.modified = base.addDays(-daysAgo).addSecs(daysAgo * 1931);
+        e << x;
+    };
+    m_sample = true;
+    setPreviewShown(true);
+    add(QStringLiteral("Alien (1979)"), true, 0, 2);
+    add(QStringLiteral("Arrival (2016)"), true, 0, 3);
+    add(QStringLiteral("Night of the Living Dead (1968)"), true, 0, 9);
+    add(QStringLiteral("Sintel (2010)"), true, 0, 11);
+    add(QStringLiteral("The Matrix (1999)"), true, 0, 16);
+    add(QStringLiteral("Collection.nfo"), false, 1843, 1);
+    add(QStringLiteral("folder.jpg"), false, 241337, 1);
+    m_model->setKindHeader(QStringLiteral("Kind"));
+    m_model->setEntries(e, true);
+    m_pathBar->setPath(m_path);
+    m_freeBytes = 1530LL * 1024 * 1024 * 1024;
+    m_diskTotal = 3726LL * 1024 * 1024 * 1024;
+    m_status->setText(QStringLiteral("Connected to Media Server.\nMedia drive: 1.5T free of 3.6T (59% used) on /srv/media.\n"
+                                     "Jellyfin: running in Docker (Up 2 weeks (healthy)).\nServer: up 2 weeks, 1 day."));
+    m_emptyText->hide();
+    fillPlaces();
+    for (int i = 0; i < m_places->count(); ++i)   // as if connected
+        if (!m_places->item(i)->data(Qt::UserRole).toString().isEmpty()) m_places->item(i)->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    // One folder chosen, with its preview.
+    for (int r = 0; r < m_sort->rowCount(); ++r)
+        if (m_sort->index(r, 0).data().toString().startsWith(QLatin1String("Night of the Living Dead"))) {
+            m_table->selectionModel()->select(m_sort->index(r, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            m_table->setCurrentIndex(m_sort->index(r, 0));
+        }
+    m_previewTimer.stop();
+    m_preview->showItem(serverIcon(QStyle::SP_DirIcon), QStringLiteral("Night of the Living Dead (1968)"),
+                        {QStringLiteral("Folder"), QStringLiteral("Modified 12/5/2026 2:01 AM"), QStringLiteral("/srv/media/Movies/Night of the Living Dead (1968)"),
+                         QStringLiteral("0 folders, 4 files inside")});
+    QImage poster(300, 440, QImage::Format_RGB32);   // a plain stand-in for a poster
+    {
+        QPainter p(&poster);
+        QLinearGradient g(0, 0, 0, 440);
+        g.setColorAt(0, QColor(0x2a, 0x2f, 0x3a));
+        g.setColorAt(1, QColor(0x0d, 0x0f, 0x14));
+        p.fillRect(poster.rect(), g);
+        p.setPen(QColor(0xe8, 0xe8, 0xe8));
+        QFont f = p.font();
+        f.setPointSize(22);
+        f.setBold(true);
+        p.setFont(f);
+        p.drawText(poster.rect().adjusted(20, 0, -20, -40), Qt::AlignCenter | Qt::TextWordWrap, QStringLiteral("NIGHT OF THE LIVING DEAD"));
+        f.setPointSize(12);
+        f.setBold(false);
+        p.setFont(f);
+        p.drawText(poster.rect().adjusted(0, 0, 0, -30), Qt::AlignHCenter | Qt::AlignBottom, QStringLiteral("1968"));
+    }
+    m_preview->setImage(poster);
+    // The controls as when connected.
+    const QList<QWidget*> controls = {static_cast<QWidget*>(m_pathBar), static_cast<QWidget*>(m_filter), static_cast<QWidget*>(m_places),
+                                      static_cast<QWidget*>(m_newFolderBtn), static_cast<QWidget*>(m_uploadBtn),
+                                      static_cast<QWidget*>(m_downloadBtn), static_cast<QWidget*>(m_backBtn)};
+    for (QWidget* w : controls) w->setEnabled(true);
+    m_connectBtn->setText(QStringLiteral("Disconnect"));
+    m_connectBtn->setObjectName(QString());
+    m_connectBtn->style()->unpolish(m_connectBtn);
+    m_connectBtn->style()->polish(m_connectBtn);
+    m_summary->setText(QStringLiteral("1 selected · 5 folders · 2 files · 237 KB · 1.5 TB free of 3.6 TB"));
+    log(QStringLiteral("Connected to Media Server."));
+    log(QStringLiteral("Copying 1 item to /srv/media/Movies: done."));
+    // The list's columns narrow enough to all fit beside the preview at the pictures' width.
+    m_previewTimer.stop();
+    m_split->setSizes({140, 520, 220});
+    m_table->horizontalHeader()->resizeSection(RemoteModel::Size, 65);
+    m_table->horizontalHeader()->resizeSection(RemoteModel::Modified, 145);
+    m_table->horizontalHeader()->resizeSection(RemoteModel::Kind, 90);
+    m_emptyText->hide();
+    emit statusChanged();
 }
 
 // ---------------------------------------------------------------------------------------------------------------

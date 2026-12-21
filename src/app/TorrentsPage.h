@@ -107,6 +107,7 @@ public:
     void stopSearch();
     void addSearchResult(int row);
     SearchModel* searchModel() const { return m_searchModel; }
+    void showSearchSampleForScreenshot();   // --screenshot --search-sample: made-up results (README pictures)
     TorrentSearcher* searcher() const { return m_searcher; }
 
 signals:

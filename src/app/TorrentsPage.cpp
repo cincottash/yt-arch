@@ -703,6 +703,34 @@ void TorrentsPage::search(const QString& query)
 
 void TorrentsPage::stopSearch() { m_searcher->stop(); }
 
+void TorrentsPage::showSearchSampleForScreenshot()
+{
+    // Public-domain and open films, as a search would list them (the numbers are made up).
+    m_query->setText(QStringLiteral("night of the living dead 1968"));
+    m_category->setCurrentIndex(m_category->findData(QStringLiteral("movies")));
+    QList<core::search::Result> r;
+    auto add = [&](const QString& name, qint64 mb, int seeds, int leech, const QString& site, int year, int month) {
+        core::search::Result x;
+        x.name = name;
+        x.bytes = mb * 1024 * 1024;
+        x.seeds = seeds;
+        x.leech = leech;
+        x.site = site;
+        x.link = QStringLiteral("magnet:?xt=urn:btih:sample");
+        x.published = QDateTime(QDate(year, month, 12), QTime(12, 0));
+        r << x;
+    };
+    add(QStringLiteral("Night of the Living Dead (1968) 1080p Remastered"), 1536, 189, 12, QStringLiteral("https://torrents-csv.com"), 2023, 10);
+    add(QStringLiteral("Night of the Living Dead 1968 720p BluRay"), 1638, 26, 3, QStringLiteral("https://www.limetorrents.lol"), 2021, 4);
+    add(QStringLiteral("Night of the Living Dead (1968) Public Domain"), 790, 32, 1, QStringLiteral("https://solidtorrents.to"), 2019, 8);
+    add(QStringLiteral("Night of the Living Dead (1968) Criterion 1080p"), 5939, 27, 4, QStringLiteral("https://torrents-csv.com"), 2024, 2);
+    add(QStringLiteral("Night of the Living Dead 1968 Colorized"), 1126, 9, 0, QStringLiteral("https://www.torlock.com"), 2018, 11);
+    m_searchModel->clear();
+    m_searchModel->add(r);
+    m_results->resortNow();
+    m_searchNote->setText(QStringLiteral("5 results from 4 sites. Double-click one (or Enter) to download it."));
+}
+
 void TorrentsPage::addSearchResult(int row)
 {
     const core::search::Result* r = m_searchModel->at(row);

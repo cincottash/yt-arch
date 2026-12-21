@@ -80,7 +80,7 @@ struct Settings {
     QString serverPath;                  // the folder last open on the Server page
     QByteArray serverTableState;
     bool serverShowHidden = false;       // files and folders whose name starts with "." (Ctrl+H)
-    bool serverPreview = true;           // the preview pane (Alt+P)
+    bool serverPreview = false;          // the preview pane (Alt+P); off at first, as in File Explorer and Dolphin
     QByteArray serverSplit;              // Places | list | preview widths
 
     // Transfer (its own page)

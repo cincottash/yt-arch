@@ -1383,6 +1383,7 @@ void ServerPage::updateButtons()
 
 QString ServerPage::statusText() const
 {
+    if (m_sample) return QStringLiteral("● Connected to Media Server");   // the README picture
     if (m_connecting) return QStringLiteral("● Connecting");
     if (m_transferring) return QStringLiteral("● Working on Files");
     return m_conn->isOpen() ? QStringLiteral("● Connected to %1").arg(m_conn->profile().name) : QStringLiteral("● Not Connected");
@@ -1391,7 +1392,7 @@ QString ServerPage::statusText() const
 QString ServerPage::statusTone() const
 {
     if (m_connecting || m_transferring) return QStringLiteral("idle");
-    return m_conn->isOpen() ? QStringLiteral("ok") : QStringLiteral("idle");
+    return m_conn->isOpen() || m_sample ? QStringLiteral("ok") : QStringLiteral("idle");
 }
 
 void ServerPage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }

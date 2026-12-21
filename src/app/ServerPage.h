@@ -205,6 +205,9 @@ public:
     void pinFolder(const QString& path, bool pin);
     QList<core::RemoteEntry> selectedEntries() const;
     bool busy() const { return m_transferring; }
+    // --screenshot --server-sample: the file manager as if connected, with made-up folders (README pictures; nothing
+    // is connected and no command works).
+    void showSampleForScreenshot();
     // Tests: a conflict answer given ahead (Replace, KeepBoth, Skip), so no question box opens.
     enum class Conflict { Ask, Replace, KeepBoth, Skip, Cancel };
     void setConflictAnswerForTests(Conflict c) { m_testConflict = c; }
@@ -294,6 +297,7 @@ private:
     };
     QList<UndoStep> m_undo;
     Conflict m_testConflict = Conflict::Ask;
+    bool m_sample = false;                                    // showSampleForScreenshot: shown as connected
     QTimer m_previewTimer;
     int m_previewSeq = 0;
 
