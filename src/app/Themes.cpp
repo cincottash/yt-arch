@@ -119,7 +119,10 @@ QLabel#pill[tone="err"] { color: @err; background: @err_bg; }
 QLabel#pill[tone="idle"] { color: @muted; background: @track; }
 QLabel[tone="err"] { color: @err; }
 QLabel[tone="warn"] { color: @warn; }
-QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+/* The scroll area, its viewport and what scrolls in it are see-through; not its scroll bars (a plain
+   "QScrollArea > QWidget > QWidget" also hit them, and they lost their look: heavy black bars, 2026-12-20). */
+QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget#qt_scrollarea_viewport, QScrollArea > QWidget#qt_scrollarea_viewport > QWidget { background: transparent; border: none; }
 QCheckBox, QRadioButton { spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid @muted; border-radius: 4px; background: @input; }
 QCheckBox::indicator:hover { border-color: @accent; }
@@ -136,7 +139,12 @@ QToolTip { background: @card; color: @text; border: 1px solid @border; padding: 
 QProgressBar { background: @track; border: none; border-radius: 4px; max-height: 8px; min-height: 8px; color: transparent; }
 QProgressBar::chunk { background: @accent; border-radius: 4px; }
 QListView { background: @input; border: 1px solid @border; border-radius: 6px; outline: none; }
-QListView::item { border-radius: 4px; }
+QListView::item { border-radius: 4px; padding: 3px 4px; }
+/* The chosen row as in the tables (without these the text took the selection's color with no background behind it,
+   which was invisible in light themes: the Server page's list, 2026-12-20). Lists with their own drawing (channels,
+   sidebar) paint over this. */
+QListView::item:selected { background: @accent; color: @accent_text; }
+QListView::item:hover:!selected { background: @track; }
 QTabWidget::pane { border: 1px solid @border; border-radius: 6px; top: -1px; background: @card; padding: 10px; }
 QTabBar::tab { background: transparent; color: @muted; padding: 7px 12px; border: none; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: @text; border-bottom: 2px solid @accent; }
