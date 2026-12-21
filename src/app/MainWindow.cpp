@@ -2,26 +2,36 @@
 
 #include "AppData.h"
 #include "FileDialogs.h"
+#include "MenuHelp.h"
 #include "Page.h"
+#include "SettingsDialog.h"
+#include "Shortcuts.h"
 #include "StagingPage.h"
 #include "Themes.h"
 #include "YouTubePage.h"
+#include "core/Format.h"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QContextMenuEvent>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeySequenceEdit>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QScreen>
 #include <QSlider>
 #include <QStackedWidget>
@@ -34,6 +44,7 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <functional>
 
 namespace {
 
@@ -116,10 +127,11 @@ void setShortcutsActive(QMenu* menu, bool active)
             setShortcutsActive(a->menu(), active);
             continue;
         }
-        if (!a->property("keys").isValid()) a->setProperty("keys", a->shortcut());
-        a->setShortcut(active ? a->property("keys").value<QKeySequence>() : QKeySequence());
+        if (!a->isSeparator()) Shortcuts::setActive(a, active);
     }
 }
+
+QString plainTitle(const QMenu* m) { return QString(m->title()).remove(QLatin1Char('&')); }
 
 struct Planned {
     const char* group;
@@ -144,6 +156,9 @@ MainWindow::MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, 
         m_effectsDefault.insert(int(e), QApplication::isEffectEnabled(e));
     setWindowTitle(QStringLiteral(APP_NAME));
     setWindowIcon(QIcon(QStringLiteral(":/icon.svg")));
+    core::fmt::setUnits(m_s.dataUnit, m_s.speedUnit);   // View > Units, on every page
+    m_shortcuts = new Shortcuts(m_s, this);
+    connect(m_shortcuts, &Shortcuts::changed, this, &MainWindow::saveSettingsSoon);
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(400);
     connect(&m_saveTimer, &QTimer::timeout, this, [this] { m_s.save(appdata::settingsFile()); });
@@ -177,7 +192,9 @@ MainWindow::MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, 
         for (Page* p : std::as_const(all))
             if (p && p->key() == key) addPage(p, it);
     }
+    m_youtube->setShortcuts(m_shortcuts);   // its Settings window has the Keyboard Shortcuts page
     buildMenus();
+    for (Page* p : std::as_const(m_pages)) p->unitsChanged();   // they were made before the units were set
     connect(m_sidebar, &QListWidget::currentRowChanged, this, [this] { pageChanged(); });
     showPage(m_s.page);
     if (m_stack->currentIndex() < 0 && !m_pages.isEmpty()) showPage(m_pages.first()->key());
@@ -424,7 +441,8 @@ void MainWindow::buildMenus()
         saveSettingsSoon();
     });
     m_viewMenu->addSeparator();
-    m_youtube->addViewItems(m_viewMenu);   // Units, Video Thumbnails on Hover
+    buildUnitsMenu(m_viewMenu);
+    m_youtube->addViewItems(m_viewMenu);   // Video Thumbnails on Hover
     m_viewMenu->addSeparator();
     m_showLogAct = m_viewMenu->addAction(QStringLiteral("Show &Activity Log"));
     m_showLogAct->setCheckable(true);
@@ -471,6 +489,7 @@ void MainWindow::buildMenus()
         QAction* a = go->addAction(QString::fromLatin1(p.title));
         a->setShortcut(QKeySequence(QStringLiteral("Ctrl+%1").arg(n++)));
         a->setCheckable(true);
+        a->setProperty("command", true);   // its shortcut can be changed, though it's one of a group
         goGroup->addAction(a);
         bool exists = false;
         for (Page* pg : std::as_const(m_pages)) exists = exists || pg->key() == key;
@@ -490,18 +509,19 @@ void MainWindow::buildMenus()
         m->setTitle(p->title());
         tools->addMenu(m);
         connect(m, &QMenu::triggered, this, [this, p] { showPage(p->key()); });
+        menus::releaseOnHide(m);   // what its page greyed out while it was open works again (and its keys)
     }
 
-    // Settings: one item per page of the Settings window, in its order.
+    // Settings: one item per page of the Settings window, in its order, and nothing else (Reset to Defaults… is
+    // in the window).
     QMenu* settings = mb->addMenu(QStringLiteral("&Settings"));
     const QStringList pages = {QStringLiteral("&Library…"), QStringLiteral("&New Channels…"), QStringLiteral("&Downloads…"),
-                               QStringLiteral("&Jellyfin Server…"), QStringLiteral("&YouTube Sign-In…"), QStringLiteral("Download &Tools…")};
+                               QStringLiteral("&Jellyfin Server…"), QStringLiteral("&YouTube Sign-In…"), QStringLiteral("Download &Tools…"),
+                               QStringLiteral("&Keyboard Shortcuts…")};
     for (int i = 0; i < pages.size(); ++i) {
         QAction* a = settings->addAction(pages.at(i), this, [this, i] { m_youtube->openSettings(i); });
         if (i == 0) a->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
     }
-    settings->addSeparator();
-    settings->addAction(QStringLiteral("&Reset Settings to Defaults…"), this, &MainWindow::resetSettings);
 
     QMenu* help = mb->addMenu(QStringLiteral("&Help"));
     help->addAction(QStringLiteral("Project &Website"), this, [] {
@@ -515,6 +535,67 @@ void MainWindow::buildMenus()
     });
     help->addSeparator();
     help->addAction(QStringLiteral("&About " APP_NAME), this, &MainWindow::about);
+
+    // Every command's shortcut can be changed (Settings > Keyboard Shortcuts, or a right-click on it in its menu).
+    // A page's commands are listed under Tools and work only while their page is shown.
+    for (QMenu* m : {file, edit, m_viewMenu, go}) m_shortcuts->addMenu(m, plainTitle(m), QString());
+    for (Page* p : std::as_const(m_pages))
+        if (QMenu* m = p->toolsMenu()) m_shortcuts->addMenu(m, plainTitle(tools) + QStringLiteral(" ▸ ") + p->title(), p->key());
+    m_shortcuts->addMenu(settings, plainTitle(settings), QString());
+    m_shortcuts->addMenu(help, plainTitle(help), QString());
+    m_shortcuts->applySaved();
+
+    // Every menu shows its items' tooltips, above all why one is greyed out (menus made later: eventFilter).
+    for (QMenu* m : mb->findChildren<QMenu*>()) m->setToolTipsVisible(true);
+    for (Page* p : std::as_const(m_pages))
+        for (QMenu* m : p->findChildren<QMenu*>()) m->setToolTipsVisible(true);
+}
+
+// View > Units: the data unit, the speed unit and how long the download speed is averaged over, on every page.
+void MainWindow::buildUnitsMenu(QMenu* view)
+{
+    QMenu* units = view->addMenu(QStringLiteral("&Units"));
+    auto unitMenu = [&](const QString& title, const QList<QPair<QString, QString>>& items, const QString& current,
+                        QActionGroup*& group, std::function<void(const QString&)> set) {
+        QMenu* m = units->addMenu(title);
+        group = new QActionGroup(this);
+        for (const auto& [key, label] : items) {
+            QAction* a = m->addAction(label);
+            a->setCheckable(true);
+            a->setData(key);
+            a->setChecked(current == key);
+            group->addAction(a);
+            const QString k = key;
+            connect(a, &QAction::triggered, this, [this, k, set] {
+                set(k);
+                unitsChanged();
+                saveSettingsSoon();
+            });
+        }
+        return m;
+    };
+    unitMenu(QStringLiteral("&Data"),
+             {{QStringLiteral("auto"), QStringLiteral("Automatic")}, {QStringLiteral("KB"), QStringLiteral("KB")},
+              {QStringLiteral("MB"), QStringLiteral("MB")}, {QStringLiteral("GB"), QStringLiteral("GB")}, {QStringLiteral("TB"), QStringLiteral("TB")}},
+             m_s.dataUnit, m_dataUnitGroup, [this](const QString& k) { m_s.dataUnit = k; });
+    unitMenu(QStringLiteral("&Speed"),
+             {{QStringLiteral("auto"), QStringLiteral("Automatic")}, {QStringLiteral("KB/s"), QStringLiteral("KB/s")},
+              {QStringLiteral("MB/s"), QStringLiteral("MB/s")}, {QStringLiteral("Mbit/s"), QStringLiteral("Mbit/s")}},
+             m_s.speedUnit, m_speedUnitGroup, [this](const QString& k) { m_s.speedUnit = k; });
+    QMenu* avg = unitMenu(QStringLiteral("Speed &Averaging"),
+                          {{QStringLiteral("5"), QStringLiteral("5 Seconds")}, {QStringLiteral("10"), QStringLiteral("10 Seconds")},
+                           {QStringLiteral("30"), QStringLiteral("30 Seconds")}, {QStringLiteral("60"), QStringLiteral("60 Seconds")}},
+                          QString::number(m_s.speedAverageSeconds), m_averageGroup,
+                          [this](const QString& k) { m_s.speedAverageSeconds = k.toInt(); });
+    avg->setToolTipsVisible(true);
+    for (QAction* a : avg->actions())
+        a->setToolTip(QStringLiteral("The download speed shown is the average of the last %1 seconds.").arg(a->data().toString()));
+}
+
+void MainWindow::unitsChanged()
+{
+    core::fmt::setUnits(m_s.dataUnit, m_s.speedUnit);
+    for (Page* p : std::as_const(m_pages)) p->unitsChanged();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -588,7 +669,138 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* e)
         auto* w = static_cast<QWidget*>(watched);
         if (followsOpacity(w)) w->setWindowOpacity(m_s.windowOpacity / 100.0);
     }
+    // Every menu shows its items' tooltips (Qt's menus hide them unless asked): above all why an item is greyed out.
+    if (e->type() == QEvent::Polish)
+        if (auto* m = qobject_cast<QMenu*>(watched)) m->setToolTipsVisible(true);
+    // A right-click on a command in a menu: its shortcut is changed there and then; the command itself doesn't run.
+    // While its small menu is open, the menu under it doesn't hear the pointer leave: the command's row stays marked.
+    if (e->type() == QEvent::Leave && m_shortcutMenuMade && watched == m_shortcutMenuMade->parent()) return true;
+    if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonRelease || e->type() == QEvent::ContextMenu) {
+        auto* menu = qobject_cast<QMenu*>(watched);
+        if (menu && menu != m_shortcutMenuMade) {
+            const QPoint at = e->type() == QEvent::ContextMenu ? static_cast<QContextMenuEvent*>(e)->pos()
+                                                               : static_cast<QMouseEvent*>(e)->position().toPoint();
+            Command* found = m_shortcuts->forAction(menu->actionAt(at));
+            if (!found) return QMainWindow::eventFilter(watched, e);   // a separator, a submenu, a theme: as usual
+            if (e->type() == QEvent::ContextMenu) return true;          // the mouse's release does it (once)
+            auto* me = static_cast<QMouseEvent*>(e);
+            if (me->button() == Qt::RightButton) {
+                if (e->type() == QEvent::MouseButtonRelease) {
+                    QMenu* keys = shortcutMenu(found, menu);   // its parent is the menu under it
+                    if (m_shortcutMenuMade) m_shortcutMenuMade->deleteLater();
+                    m_shortcutMenuMade = keys;
+                    menu->setActiveAction(found->action);       // the command's row stays highlighted
+                    if (!m_interactive) return true;            // tests: made, never opened (they trigger its items)
+                    const QAction* chosen = keys->exec(me->globalPosition().toPoint());
+                    m_shortcutMenuMade = nullptr;
+                    keys->deleteLater();
+                    // Something chosen: the menus close (Change Shortcut… opens its window next).
+                    if (chosen)
+                        while (QWidget* open = QApplication::activePopupWidget()) open->close();
+                }
+                return true;   // press and release eaten: the command doesn't run
+            }
+        }
+    }
     return QMainWindow::eventFilter(watched, e);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Shortcuts
+
+QString MainWindow::changeShortcut(const QString& id, const QKeySequence& keys)
+{
+    // As Settings > Keyboard Shortcuts does it: the same check for keys taken, the same place they're kept.
+    return m_shortcuts->set(id, keys);
+}
+
+QMenu* MainWindow::shortcutMenu(Command* c, QWidget* parent)
+{
+    auto* menu = new QMenu(parent);
+    menu->setProperty("testId", "shortcutMenu");
+    const QString keys = c->keys.toString(QKeySequence::NativeText);
+    QAction* change = menu->addAction(keys.isEmpty() ? QStringLiteral("Set Shortcut…") : QStringLiteral("Change Shortcut (%1)…").arg(keys));
+    change->setProperty("testId", "shortcutChange");
+    const QString id = c->id;
+    connect(change, &QAction::triggered, this, [this, id] {
+        // After the menus are gone (they close on the click).
+        QTimer::singleShot(0, this, [this, id] {
+            if (Command* cmd = m_shortcuts->find(id)) askShortcut(cmd);
+        });
+    });
+    QAction* remove = menu->addAction(QStringLiteral("Remove Shortcut"));
+    remove->setProperty("testId", "shortcutRemove");
+    remove->setEnabled(!c->keys.isEmpty());
+    connect(remove, &QAction::triggered, this, [this, id] { m_lastShortcutError = changeShortcut(id, QKeySequence()); });
+    QAction* reset = menu->addAction(c->defaultKeys.isEmpty()
+                                         ? QStringLiteral("Reset to Default (None)")
+                                         : QStringLiteral("Reset to Default (%1)").arg(c->defaultKeys.toString(QKeySequence::NativeText)));
+    reset->setProperty("testId", "shortcutReset");
+    reset->setEnabled(c->keys != c->defaultKeys);
+    const QKeySequence def = c->defaultKeys;
+    connect(reset, &QAction::triggered, this, [this, id, def] {
+        m_lastShortcutError = changeShortcut(id, def);
+        // The default taken meanwhile by another command: said in the window, not only in the log.
+        if (!m_lastShortcutError.isEmpty() && m_interactive)
+            QTimer::singleShot(0, this, [this] { QMessageBox::information(this, QStringLiteral("Reset to Default"), m_lastShortcutError); });
+    });
+    menu->addSeparator();
+    QAction* all = menu->addAction(QStringLiteral("All Keyboard Shortcuts…"));
+    all->setProperty("testId", "shortcutAll");
+    connect(all, &QAction::triggered, this, [this] {
+        QTimer::singleShot(0, this, [this] { m_youtube->openSettings(SettingsDialog::ShortcutsPage); });
+    });
+    return menu;
+}
+
+void MainWindow::askShortcut(Command* c)
+{
+    if (!m_interactive) {
+        // Tests: the keys set for them, never a window.
+        m_lastShortcutError = changeShortcut(c->id, m_testShortcut);
+        return;
+    }
+    QDialog d(this);
+    d.setWindowTitle(QStringLiteral("Change Shortcut"));
+    auto* lay = new QVBoxLayout(&d);
+    lay->setSpacing(10);
+    auto* what = new QLabel(QStringLiteral("Press the new keys for %1.").arg(QString(c->label).remove(QStringLiteral("…"))));
+    what->setWordWrap(true);
+    lay->addWidget(what);
+    auto* edit = new QKeySequenceEdit(c->keys);
+    edit->setMaximumSequenceLength(1);
+    edit->setClearButtonEnabled(true);
+    if (auto* box = edit->findChild<QLineEdit*>()) box->setPlaceholderText(QStringLiteral("Press a Shortcut"));
+    lay->addWidget(edit);
+    auto* error = new QLabel;
+    error->setWordWrap(true);
+    error->setProperty("tone", QStringLiteral("err"));
+    error->hide();
+    lay->addWidget(error);
+    auto* buttons = new QHBoxLayout;
+    buttons->addStretch(1);
+    auto* ok = new QPushButton(QStringLiteral("OK"));
+    ok->setObjectName(QStringLiteral("primary"));
+    ok->setDefault(true);
+    auto* cancel = new QPushButton(QStringLiteral("Cancel"));
+    buttons->addWidget(ok);
+    buttons->addWidget(cancel);
+    lay->addLayout(buttons);
+    connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
+    const QString id = c->id;
+    connect(ok, &QPushButton::clicked, &d, [&, id] {
+        // Taken by another command: it says which, and the window stays for other keys.
+        const QString problem = changeShortcut(id, edit->keySequence());
+        if (problem.isEmpty()) {
+            d.accept();
+            return;
+        }
+        error->setText(problem);
+        error->show();
+    });
+    edit->setFocus();
+    d.resize(qMax(d.sizeHint().width(), 380), d.sizeHint().height());
+    d.exec();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -605,24 +817,15 @@ void MainWindow::resetView()
     }
     if (m_topAct->isChecked()) m_topAct->setChecked(false);
     if (m_lockAct->isChecked()) m_lockAct->setChecked(false);
+    for (QAction* a : m_dataUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.dataUnit);
+    for (QAction* a : m_speedUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.speedUnit);
+    for (QAction* a : m_averageGroup->actions()) a->setChecked(a->data().toString() == QString::number(m_s.speedAverageSeconds));
     for (Page* p : std::as_const(m_pages)) p->resetView();
+    unitsChanged();
     applyTheme();
     applyOpacity();
     pageChanged();
     saveSettingsSoon();
-}
-
-void MainWindow::resetSettings()
-{
-    if (QMessageBox::question(this, QStringLiteral("Reset Settings to Defaults"),
-                              QStringLiteral("Put every option of the Settings window back to its default? The library "
-                                             "folder, the channels and their own options stay as they are."))
-        != QMessageBox::Yes)
-        return;
-    m_s.resetOptions();
-    m_youtube->settingsReset();
-    saveSettingsSoon();
-    m_youtube->log(QStringLiteral("Settings are back to their defaults."));
 }
 
 void MainWindow::about()

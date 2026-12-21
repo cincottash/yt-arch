@@ -1,5 +1,6 @@
 #include "ConsolePage.h"
 
+#include "MenuHelp.h"
 #include "Net.h"
 #include "SshConnection.h"
 #include "TerminalWidget.h"
@@ -147,6 +148,12 @@ ConsolePage::ConsolePage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     m_menu->addAction(QStringLiteral("&Close Session"), this, [this] {
         if (m_tabs->count() > 0) closeTab(m_tabs->currentIndex());
     })->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+W")));
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
+    connect(m_menu, &QMenu::aboutToShow, this, [this] {
+        const QList<QAction*> a = m_menu->actions();
+        menus::setAvailable(a.at(0), m_openBtn->isEnabled(), QStringLiteral("Add a server on the Server page first."));
+        menus::setAvailable(a.at(1), m_tabs->count() > 0, QStringLiteral("No session is open."));
+    });
     serversChanged();
     applyLook();
 }

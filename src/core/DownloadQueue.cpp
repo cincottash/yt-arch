@@ -3,8 +3,12 @@
 namespace core {
 
 namespace {
-constexpr qint64 kSpeedWindowMs = 8000;       // the speed shown: the last few seconds
-constexpr qint64 kEstimateWindowMs = 120000;  // the time left: the last two minutes
+constexpr qint64 kEstimateWindowMs = 120000;  // the time left: the last two minutes (the samples kept)
+}
+
+void DownloadQueue::setSpeedWindow(int seconds)
+{
+    m_speedWindowMs = qint64(qBound(1, seconds, 120)) * 1000;
 }
 
 DownloadQueue::DownloadQueue(Engine* engine, QObject* parent) : QObject(parent), m_engine(engine)
@@ -108,7 +112,7 @@ double DownloadQueue::speed() const
     if (m_state != State::Running || m_samples.size() < 2) return 0;
     const auto& last = m_samples.last();
     for (const auto& s : m_samples) {
-        if (last.first - s.first <= kSpeedWindowMs) {
+        if (last.first - s.first <= m_speedWindowMs) {
             const qint64 dt = last.first - s.first;
             return dt > 300 ? double(last.second - s.second) * 1000.0 / double(dt) : 0;
         }

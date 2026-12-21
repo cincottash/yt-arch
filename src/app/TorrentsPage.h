@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <functional>
 
+class QAction;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -59,12 +60,13 @@ public:
     void setActivityShown(bool shown) override;
     bool activityShown() const override;
     void resetView() override;
+    void unitsChanged() override;
     void focusSearch() override;
     void selectAll() override;
     void saveState() override;
     void log(const QString& text, bool detailed = false) override;
 
-    void connectEngine();                   // sign in to qBittorrent, or start the built-in engine
+    void connectEngine();                  // sign in to qBittorrent, or start the built-in engine
     void disconnectEngine();
     void startIfChosen();                   // at the app's start: the chosen engine connects by itself
     void setEngine(const QString& key);     // "qbittorrent" or "builtin"
@@ -110,6 +112,7 @@ private:
     QString m_stateFolder;                  // the built-in engine's state; empty: <app data>/torrents
     bool m_loopbackOnly = false;
     QMenu* m_menu = nullptr;
+    QAction* m_removeAct = nullptr;         // Remove…: the Tools menu's and the list's (Delete there)
     bool m_connected = false;
     bool m_connecting = false;
     QString m_defaultSave;

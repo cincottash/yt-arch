@@ -33,6 +33,7 @@ class QToolButton;
 class QVBoxLayout;
 class CardMover;
 class Net;
+class Shortcuts;
 class ThumbPreview;
 class Tools;
 class VideoFilter;
@@ -70,7 +71,8 @@ public:
     void startDownload();
     void hoverRowForShots(int row) { showPreview(row); }
     void openSettings(int page = 0);   // the Settings window, at this page
-    void settingsReset();              // after File > Reset Settings to Defaults
+    void setShortcuts(Shortcuts* s) { m_shortcuts = s; }   // for the Settings window's Keyboard Shortcuts page
+    void unitsChanged() override;
     bool isSample() const { return m_engine->isSample(); }
     // --update-all: check every channel and download what's chosen, with no window and no dialogs. The Activity
     // lines also go to update-all.log in the app data folder. unattendedDone() at the end.
@@ -130,6 +132,9 @@ private:
     void toggleSelected();
     void setChosen(const QList<int>& rows, bool on);
     void videoMenu(const QPoint& pos);
+    void copyLinks();                       // the selected videos' links, one per line
+    QString whyNoChannel() const;           // empty when a channel is chosen
+    QString whyNoFolder(const core::Channel* c) const;   // empty when the folder can be opened
     void showPreview(int proxyRow);
     void fitTitleColumn();
     void updateSummary();
@@ -225,11 +230,13 @@ private:
     QAction* m_thumbsAct = nullptr;
     QList<QPair<QAction*, std::function<QPushButton*()>>> m_buttonActions;
     QList<QAction*> m_channelActions;      // need a chosen channel
-    QAction* m_removeAct = nullptr;
+    QAction* m_removeAct = nullptr;        // also the channel list's (Delete there)
     QAction* m_retryAct = nullptr;
-    QActionGroup* m_dataUnitGroup = nullptr;
-    QActionGroup* m_speedUnitGroup = nullptr;
+    QAction* m_libraryAct = nullptr;       // Open Library Folder
+    QAction* m_channelFolderAct = nullptr; // Open Channel Folder
+    QAction* m_copyLinksAct = nullptr;     // the chosen videos' links (Ctrl+C in the video list)
     QActionGroup* m_afterGroup = nullptr;
+    Shortcuts* m_shortcuts = nullptr;
 
     QHash<QString, Card> m_cards;
     CardMover* m_mover = nullptr;

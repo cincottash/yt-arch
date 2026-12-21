@@ -103,6 +103,7 @@ public:
     void setActivityShown(bool shown) override;
     bool activityShown() const override;
     void resetView() override;
+    void unitsChanged() override;
     void focusSearch() override;
     void selectAll() override;
     bool canClose() override;

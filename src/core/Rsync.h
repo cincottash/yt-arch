@@ -16,6 +16,7 @@ struct Options {
     int port = 22;             // for a server
     bool dryRun = false;       // list what would be sent, send nothing
     bool removeSent = false;   // take sent files out of the source folder
+    QStringList leaveOut;      // files not sent, relative to the source ("Show/S01/E01.mkv")
 };
 // The arguments for wsl.exe: "--exec rsync ..." (no shell in between, so names with spaces and quotes are safe).
 QStringList wslArgs(const Options& o);

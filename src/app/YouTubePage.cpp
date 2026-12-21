@@ -4,6 +4,7 @@
 #include "CardMover.h"
 #include "Choices.h"
 #include "FileDialogs.h"
+#include "MenuHelp.h"
 #include "Net.h"
 #include "Tools.h"
 #include "core/Nfo.h"
@@ -876,7 +877,7 @@ void YouTubePage::buildMenus()
         m_urlEdit->selectAll();
     });
     add->setShortcut(QKeySequence::New);
-    chan->addAction(QStringLiteral("Open &Library Folder"), this, [this] {
+    m_libraryAct = chan->addAction(QStringLiteral("Open &Library Folder"), this, [this] {
         const Channel* c = current();
         openFolder(c && !c->options.folder.isEmpty() ? c->options.folder : m_s.defaults.folder);
     });
@@ -895,14 +896,19 @@ void YouTubePage::buildMenus()
     checkOne->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
     m_channelActions << checkOne;
     chan->addSeparator();
-    m_channelActions << chan->addAction(QStringLiteral("Open Channel &Folder"), this, [this] {
+    m_channelFolderAct = chan->addAction(QStringLiteral("Open Channel &Folder"), this, [this] {
         const Channel* c = current();
         if (!c) return;
-        openFolder(QDir(c->options.folder).filePath(core::naming::safeName(c->name, 80)));
+        openFolder(c->options.folder.isEmpty() ? QString() : QDir(c->options.folder).filePath(core::naming::safeName(c->name, 80)));
     });
     m_channelActions << chan->addAction(QStringLiteral("Open Channel on &YouTube"), this, [this] {
         if (const Channel* c = current()) QDesktopServices::openUrl(QUrl(c->url));
     });
+    m_copyLinksAct = chan->addAction(QStringLiteral("&Copy Video Links"), this, &YouTubePage::copyLinks);
+    m_copyLinksAct->setShortcut(QKeySequence::Copy);
+    // Ctrl+C copies the links only in the video list: in a text box it copies the text, as everywhere.
+    m_copyLinksAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_table->addAction(m_copyLinksAct);
     chan->addSeparator();
     QAction* up = chan->addAction(QStringLiteral("Move &Up"), this, [this] { moveChannel(currentIndex(), -1); });
     up->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Up));
@@ -911,6 +917,10 @@ void YouTubePage::buildMenus()
     m_channelActions << up << down;
     chan->addSeparator();
     m_removeAct = chan->addAction(QStringLiteral("&Remove Channel…"), this, [this] { removeChannel(currentIndex()); });
+    // Delete removes the chosen channel while the channel list has the focus (elsewhere Delete is the text box's).
+    m_removeAct->setShortcut(QKeySequence(Qt::Key_Delete));
+    m_removeAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_channelList->addAction(m_removeAct);
     chan->addSeparator();
     QMenu* dl = chan;
     mirror(dl, QStringLiteral("&Start Download"), [this] { return m_startBtn; }, QKeySequence(QStringLiteral("Ctrl+Return")));
@@ -934,51 +944,71 @@ void YouTubePage::buildMenus()
         connect(a, &QAction::triggered, this, [this, k] { m_s.afterDownload = k; saveSettingsSoon(); });
     }
     after->setToolTipsVisible(true);
+    // Greyed-out commands say why (hovered); they work again when the menu closes (MainWindow: menus::releaseOnHide).
     connect(chan, &QMenu::aboutToShow, this, [this, up, down, pauseAct] {
         const int i = currentIndex();
-        for (QAction* a : std::as_const(m_channelActions)) a->setEnabled(i >= 0);
-        up->setEnabled(i > 0);
-        down->setEnabled(i >= 0 && i < m_channels.size() - 1);
-        m_removeAct->setEnabled(i >= 0 && m_queue->state() == core::DownloadQueue::State::Idle);
-        for (auto& [act, btn] : m_buttonActions) act->setEnabled(btn() && btn()->isEnabled());
+        const QString noChannel = whyNoChannel();
+        const bool idle = m_queue->state() == core::DownloadQueue::State::Idle;
+        for (QAction* a : std::as_const(m_channelActions)) menus::setAvailable(a, i >= 0, noChannel);
+        menus::setAvailable(up, i > 0, i < 0 ? noChannel : QStringLiteral("Already at the top of the list."));
+        menus::setAvailable(down, i >= 0 && i < m_channels.size() - 1, i < 0 ? noChannel : QStringLiteral("Already at the bottom of the list."));
+        menus::setAvailable(m_removeAct, i >= 0 && idle, i < 0 ? noChannel : QStringLiteral("Stop the download first."));
+        const Channel* c = current();
+        const QString noLibrary = whyNoFolder(nullptr);
+        menus::setAvailable(m_libraryAct, noLibrary.isEmpty(), noLibrary);
+        menus::setAvailable(m_channelFolderAct, c && whyNoFolder(c).isEmpty(), c ? whyNoFolder(c) : noChannel);
+        menus::setAvailable(m_copyLinksAct, c && !selectedSourceRows().isEmpty(),
+                            c ? QStringLiteral("Select videos in the list first.") : noChannel);
+        m_copyLinksAct->setText(QStringLiteral("&Copy Video Links"));
+        for (auto& [act, btn] : m_buttonActions) {
+            QPushButton* b = btn();
+            QString why;
+            if (b == m_checkBtn) why = m_channels.isEmpty() ? QStringLiteral("Add a channel first.") : QStringLiteral("Every channel is being checked.");
+            else if (b == m_startBtn) why = !idle ? QStringLiteral("A download is running.") : m_startNote->text().isEmpty() ? b->toolTip() : m_startNote->text();
+            else why = QStringLiteral("No download is running.");
+            if (why.isEmpty()) why = QStringLiteral("Nothing chosen to download.");
+            menus::setAvailable(act, b && b->isEnabled(), why);
+        }
         pauseAct->setText(m_queue->state() == core::DownloadQueue::State::Paused ? QStringLiteral("&Resume Download")
                                                                                    : QStringLiteral("&Pause Download"));
         int failed = 0;
-        for (const auto& c : std::as_const(m_channels)) failed += c->count(Status::Failed);
-        m_retryAct->setEnabled(failed > 0 && m_queue->state() == core::DownloadQueue::State::Idle);
+        for (const auto& ch : std::as_const(m_channels)) failed += ch->count(Status::Failed);
+        menus::setAvailable(m_retryAct, failed > 0 && idle, !idle ? QStringLiteral("Stop the download first.") : QStringLiteral("No failed videos."));
     });
 }
 
-// View > Units and View > Video Thumbnails on Hover: how this page shows things.
+QString YouTubePage::whyNoChannel() const
+{
+    if (currentIndex() >= 0) return {};
+    return m_channels.isEmpty() ? QStringLiteral("Add a channel first.") : QStringLiteral("Choose a channel first.");
+}
+
+// c: why that channel's own folder can't be opened; nullptr: why Open Library Folder can't (the chosen channel's
+// library folder, or the one in Settings). Empty when it can.
+QString YouTubePage::whyNoFolder(const core::Channel* c) const
+{
+    if (c)
+        return c->options.folder.isEmpty()
+                   ? QStringLiteral("No library folder chosen for this channel yet: choose one in its Channel Settings.")
+                   : QString();
+    const Channel* cur = current();
+    const QString folder = cur && !cur->options.folder.isEmpty() ? cur->options.folder : m_s.defaults.folder;
+    return folder.isEmpty() ? QStringLiteral("No library folder chosen yet: choose one in Settings, Library.") : QString();
+}
+
+void YouTubePage::copyLinks()
+{
+    const Channel* c = current();
+    const QList<int> rows = selectedSourceRows();
+    if (!c || rows.isEmpty()) return;
+    QStringList links;
+    for (int r : rows) links << QStringLiteral("https://www.youtube.com/watch?v=") + c->videos.at(r).id;
+    QGuiApplication::clipboard()->setText(links.join(QLatin1Char('\n')));
+}
+
+// View > Video Thumbnails on Hover: how this page shows things. (View > Units is the window's: every page uses it.)
 void YouTubePage::addViewItems(QMenu* view)
 {
-    QMenu* units = view->addMenu(QStringLiteral("&Units"));
-    auto unitMenu = [&](const QString& title, const QList<QPair<QString, QString>>& items, QString& value, QActionGroup*& group) {
-        QMenu* m = units->addMenu(title);
-        group = new QActionGroup(this);
-        for (const auto& [key, label] : items) {
-            QAction* a = m->addAction(label);
-            a->setCheckable(true);
-            a->setData(key);
-            a->setChecked(value == key);
-            group->addAction(a);
-            const QString k = key;
-            connect(a, &QAction::triggered, this, [this, k, &value] {
-                value = k;
-                m_model->setDataUnit(m_s.dataUnit);
-                updateSummary();
-                refreshChannelList();
-                updateProgress();
-                saveSettingsSoon();
-            });
-        }
-    };
-    unitMenu(QStringLiteral("&Data"), {{QStringLiteral("auto"), QStringLiteral("Automatic")}, {QStringLiteral("MB"), QStringLiteral("MB")},
-                                       {QStringLiteral("GB"), QStringLiteral("GB")}},
-             m_s.dataUnit, m_dataUnitGroup);
-    unitMenu(QStringLiteral("&Speed"), {{QStringLiteral("auto"), QStringLiteral("Automatic")}, {QStringLiteral("MB/s"), QStringLiteral("MB/s")},
-                                        {QStringLiteral("Mbit/s"), QStringLiteral("Mbit/s")}},
-             m_s.speedUnit, m_speedUnitGroup);
     m_thumbsAct = view->addAction(QStringLiteral("Video &Thumbnails on Hover"));
     m_thumbsAct->setCheckable(true);
     m_thumbsAct->setChecked(m_s.showThumbnails);
@@ -987,6 +1017,17 @@ void YouTubePage::addViewItems(QMenu* view)
         if (!on) m_preview->hide();
         saveSettingsSoon();
     });
+}
+
+// View > Units changed: sizes and speeds in the units chosen, the speed averaged over the time chosen.
+void YouTubePage::unitsChanged()
+{
+    m_queue->setSpeedWindow(m_s.speedAverageSeconds);
+    m_model->setDataUnit(m_s.dataUnit);
+    updateSummary();
+    refreshChannelList();
+    updateProgress();
+    Page::unitsChanged();
 }
 
 // After a theme change: the colours the page draws itself.
@@ -1361,24 +1402,28 @@ void YouTubePage::channelMenu(const QPoint& pos)
     const Channel* c = current();
     if (!c) return;
     QMenu m(this);
-    m.addAction(QStringLiteral("Check for New Videos"), this, [this, i] { checkChannels({i}); });
+    m.setToolTipsVisible(true);
+    QAction* check = m.addAction(QStringLiteral("Check for New Videos"), this, [this, i] { checkChannels({i}); });
+    menus::setAvailable(check, !m_checking.contains(c->id), QStringLiteral("This channel is being checked."));
     m.addSeparator();
-    m.addAction(QStringLiteral("Open Channel Folder"), this, [this, c] {
+    const QString why = whyNoFolder(c);
+    QAction* folder = m.addAction(QStringLiteral("Open Channel Folder"), this, [this, c] {
         openFolder(QDir(c->options.folder).filePath(core::naming::safeName(c->name, 80)));
     });
+    menus::setAvailable(folder, why.isEmpty(), why);
     m.addAction(QStringLiteral("Open Channel on YouTube"), this, [c] { QDesktopServices::openUrl(QUrl(c->url)); });
     m.addAction(QStringLiteral("Copy Channel Link"), this, [c] { QGuiApplication::clipboard()->setText(c->url); });
     m.addSeparator();
-    m.addAction(QStringLiteral("Move Up"), this, [this, i] { moveChannel(i, -1); })->setEnabled(i > 0);
-    m.addAction(QStringLiteral("Move Down"), this, [this, i] { moveChannel(i, 1); })->setEnabled(i < m_channels.size() - 1);
+    menus::setAvailable(m.addAction(QStringLiteral("Move Up"), this, [this, i] { moveChannel(i, -1); }), i > 0,
+                        QStringLiteral("Already at the top of the list."));
+    menus::setAvailable(m.addAction(QStringLiteral("Move Down"), this, [this, i] { moveChannel(i, 1); }), i < m_channels.size() - 1,
+                        QStringLiteral("Already at the bottom of the list."));
     m.addSeparator();
-    QAction* remove = m.addAction(QStringLiteral("Remove Channel…"), this, [this, i] { removeChannel(i); });
-    if (m_queue->state() != core::DownloadQueue::State::Idle) {
-        remove->setEnabled(false);
-        remove->setToolTip(QStringLiteral("Stop the download first."));
-        m.setToolTipsVisible(true);
-    }
+    // The Tools menu's own command (its Delete key shown, and changeable with a right-click).
+    m.addAction(m_removeAct);
+    menus::setAvailable(m_removeAct, m_queue->state() == core::DownloadQueue::State::Idle, QStringLiteral("Stop the download first."));
     m.exec(m_channelList->viewport()->mapToGlobal(pos));
+    menus::setAvailable(m_removeAct, true, QString());
 }
 
 void YouTubePage::openFolder(const QString& folder)
@@ -1459,8 +1504,9 @@ void YouTubePage::videoMenu(const QPoint& pos)
     m.setToolTipsVisible(true);
     QAction* choose = m.addAction(QStringLiteral("Choose"), this, [this, rows] { setChosen(rows, true); });
     choose->setShortcut(QKeySequence(Qt::Key_Space));
-    choose->setEnabled(chosen < rows.size());
-    m.addAction(QStringLiteral("Leave Out"), this, [this, rows] { setChosen(rows, false); })->setEnabled(chosen > 0);
+    menus::setAvailable(choose, chosen < rows.size(), rows.size() == 1 ? QStringLiteral("Already chosen.") : QStringLiteral("All already chosen."));
+    menus::setAvailable(m.addAction(QStringLiteral("Leave Out"), this, [this, rows] { setChosen(rows, false); }), chosen > 0,
+                        rows.size() == 1 ? QStringLiteral("Not chosen.") : QStringLiteral("None of them is chosen."));
     m.addSeparator();
     QAction* again = m.addAction(QStringLiteral("Download Again"), this, [this, rows, c] {
         for (int r : rows) {
@@ -1477,24 +1523,23 @@ void YouTubePage::videoMenu(const QPoint& pos)
         updateButtons();
         saveChannelsSoon();
     });
-    again->setEnabled((done + failed) > 0 && idle);
-    if (!idle) again->setToolTip(QStringLiteral("Stop the download first."));
+    menus::setAvailable(again, (done + failed) > 0 && idle,
+                        !idle ? QStringLiteral("Stop the download first.") : QStringLiteral("Only downloaded or failed videos can be downloaded again."));
     m.addSeparator();
     const Video* first = m_model->videoAt(rows.first());
     const QString link = QStringLiteral("https://www.youtube.com/watch?v=") + first->id;
     m.addAction(QStringLiteral("Open on YouTube"), this, [link] { QDesktopServices::openUrl(QUrl(link)); });
-    m.addAction(QStringLiteral("Copy Link"), this, [this, rows, c] {
-        QStringList links;
-        for (int r : rows) links << QStringLiteral("https://www.youtube.com/watch?v=") + c->videos.at(r).id;
-        QGuiApplication::clipboard()->setText(links.join(QLatin1Char('\n')));
-    })->setText(rows.size() == 1 ? QStringLiteral("Copy Link") : QStringLiteral("Copy Links"));
+    // The Tools menu's Copy Video Links (Ctrl+C here), named for what's selected.
+    m_copyLinksAct->setText(rows.size() == 1 ? QStringLiteral("Copy Link") : QStringLiteral("Copy Links"));
+    menus::setAvailable(m_copyLinksAct, true, QString());
+    m.addAction(m_copyLinksAct);
     QAction* show = m.addAction(QStringLiteral("Show in Folder"), this, [this, first] {
         const QString f = first->file;
         openFolder(f.isEmpty() ? QString() : QFileInfo(f).absolutePath());
     });
-    show->setEnabled(first->status == Status::Done);
-    if (first->status != Status::Done) show->setToolTip(QStringLiteral("Not downloaded yet."));
+    menus::setAvailable(show, first->status == Status::Done && !first->file.isEmpty(), QStringLiteral("Not downloaded yet."));
     m.exec(m_table->viewport()->mapToGlobal(pos));
+    m_copyLinksAct->setText(QStringLiteral("&Copy Video Links"));
 }
 
 void YouTubePage::showPreview(int proxyRow)
@@ -1627,6 +1672,7 @@ void YouTubePage::applyEngineOptions()
     m_queue->setParallel(m_s.parallel);
     m_queue->setRetries(m_s.retries);
     m_queue->setPauseSeconds(m_s.pauseSeconds);
+    m_queue->setSpeedWindow(m_s.speedAverageSeconds);
 }
 
 void YouTubePage::writeChannelArt(const core::Channel& c)
@@ -1985,7 +2031,7 @@ void YouTubePage::openSettings(int page)
             m_autoCheckTimer.stop();
         }
         updateButtons();
-    }, m_tools, m_net, this);
+    }, m_tools, m_net, this, m_shortcuts);
     d.showPage(SettingsDialog::Page(page));
     if (d.exec() == QDialog::Accepted) {
         if (d.keyChanged()) {
@@ -2005,14 +2051,6 @@ void YouTubePage::openSettings(int page)
     }
 }
 
-// After File > Reset Settings to Defaults (MainWindow has reset the values).
-void YouTubePage::settingsReset()
-{
-    for (QAction* a : m_afterGroup->actions()) a->setChecked(a->data().toString() == m_s.afterDownload);
-    applyEngineOptions();
-    m_autoCheckTimer.stop();
-}
-
 // This page's part of View > Reset View Options (Settings::resetView() has already put the values back).
 void YouTubePage::resetView()
 {
@@ -2024,10 +2062,6 @@ void YouTubePage::resetView()
     m_mover->applyOrder(QStringLiteral("left"), {});
     m_mover->applyOrder(QStringLiteral("right"), {});
     updateStretch();
-    if (m_dataUnitGroup)
-        for (QAction* a : m_dataUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.dataUnit);
-    if (m_speedUnitGroup)
-        for (QAction* a : m_speedUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.speedUnit);
     for (QAction* a : std::as_const(m_showKinds)) {
         const QSignalBlocker b(a);
         a->setChecked(true);

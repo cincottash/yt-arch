@@ -1,12 +1,16 @@
 // The window: a sidebar of pages grouped as Sources (YouTube, Torrents), Library (Staging, Transfer, Server) and
 // System (Console, Network); the page shown; the menus (File, Edit, View, Go, Tools, Settings, Help), the themes,
-// Window Opacity and the header with the page's status.
+// Window Opacity, the units and the header with the page's status. A right-click on a command in a menu changes its
+// keyboard shortcut there (Shortcuts).
 #pragma once
 
 #include "Settings.h"
 
 #include <QHash>
+#include <QKeySequence>
 #include <QMainWindow>
+#include <QMenu>
+#include <QPointer>
 #include <QTimer>
 
 class QAction;
@@ -19,8 +23,10 @@ class QSlider;
 class QStackedWidget;
 class QToolButton;
 class Page;
+class Shortcuts;
 class StagingPage;
 class YouTubePage;
+struct Command;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -33,6 +39,17 @@ public:
     StagingPage* staging() const { return m_staging; }
     void showPage(const QString& key);
     QString currentPage() const;
+    Shortcuts* shortcuts() const { return m_shortcuts; }
+
+    // A command's shortcut, changed as the Settings window's Keyboard Shortcuts page does it: an error to show
+    // (keys another command uses), or empty when done.
+    QString changeShortcut(const QString& id, const QKeySequence& keys);
+    // Tests: not interactive, a right-click on a command makes its shortcut menu without opening it
+    // (shortcutMenuMade()), and Change Shortcut… takes the keys from setShortcutForTests() instead of a window.
+    void setInteractive(bool on) { m_interactive = on; }
+    void setShortcutForTests(const QKeySequence& keys) { m_testShortcut = keys; }
+    QMenu* shortcutMenuMade() const { return m_shortcutMenuMade; }
+    QString lastShortcutError() const { return m_lastShortcutError; }
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -40,6 +57,8 @@ protected:
 
 private:
     void buildMenus();
+    void buildUnitsMenu(QMenu* view);
+    void unitsChanged();
     QWidget* buildHeader();
     QWidget* buildSidebar();
     void addPage(Page* page, QListWidgetItem* item);
@@ -55,9 +74,11 @@ private:
     void applyOpacity();
     bool followsOpacity(const QWidget* w) const;
     void resetView();
-    void resetSettings();
     void about();
     void saveSettingsSoon();
+
+    QMenu* shortcutMenu(Command* c, QWidget* parent);   // the small menu of a right-clicked command
+    void askShortcut(Command* c);
 
     Settings& m_s;
     YouTubePage* m_youtube;
@@ -65,6 +86,7 @@ private:
     QList<Page*> m_pages;
     QHash<Page*, QListWidgetItem*> m_items;
     QHash<Page*, QAction*> m_toolsMenus;     // Tools > <page>: enabled only while the page is shown
+    Shortcuts* m_shortcuts = nullptr;
 
     QListWidget* m_sidebar = nullptr;
     QStackedWidget* m_stack = nullptr;
@@ -75,6 +97,9 @@ private:
 
     QMenu* m_viewMenu = nullptr;
     QActionGroup* m_themeGroup = nullptr;
+    QActionGroup* m_dataUnitGroup = nullptr;
+    QActionGroup* m_speedUnitGroup = nullptr;
+    QActionGroup* m_averageGroup = nullptr;
     QAction* m_showLogAct = nullptr;
     QAction* m_detailedAct = nullptr;
     QAction* m_topAct = nullptr;
@@ -87,4 +112,9 @@ private:
     QTimer m_themePreviewTimer;
     QString m_themePreviewing;
     QHash<int, bool> m_effectsDefault;
+
+    QPointer<QMenu> m_shortcutMenuMade;      // by the last right-click on a command
+    bool m_interactive = true;
+    QKeySequence m_testShortcut;
+    QString m_lastShortcutError;
 };

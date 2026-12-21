@@ -27,6 +27,7 @@ public:
     virtual void setActivityShown(bool) {}
     virtual bool activityShown() const { return true; }
     virtual void resetView() {}                    // its part of View > Reset View Options
+    virtual void unitsChanged();                   // View > Units changed (core::fmt has them): sizes and speeds again
     virtual void focusSearch() {}
     virtual void selectAll() {}
     virtual bool canClose() { return true; }       // false: something would be lost; the page has asked

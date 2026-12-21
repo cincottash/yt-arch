@@ -97,6 +97,8 @@ private:
     void downloadSelected();
     void uploadFiles();
     void rowMenu(const QPoint& pos);
+    void serverMenu(const QPoint& pos);                       // the servers list's right-click menu
+    QString whyNoMediaFolder() const;                         // empty when Media Folder can open it
     QList<core::RemoteEntry> selectedEntries() const;
     void updateButtons();
     void saveSettingsSoon();
@@ -123,6 +125,7 @@ private:
     QLabel* m_emptyText = nullptr;
     QPlainTextEdit* m_log = nullptr;
     QPushButton* m_upBtn = nullptr;
+    QPushButton* m_homeBtn = nullptr;                         // Media Folder
     QPushButton* m_refreshBtn = nullptr;
     QPushButton* m_newFolderBtn = nullptr;
     QPushButton* m_uploadBtn = nullptr;

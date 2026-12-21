@@ -3,6 +3,7 @@
 #include "AppData.h"
 #include "Cards.h"
 #include "FileDialogs.h"
+#include "MenuHelp.h"
 #include "ServerDialog.h"
 #include "SshConnection.h"
 #include "StagingPage.h"
@@ -12,6 +13,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -34,7 +36,11 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTime>
+#include <QUrl>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <functional>
 
 namespace {
 const QString kTransfer = QStringLiteral("TRANSFER");
@@ -238,6 +244,8 @@ QWidget* TransferPage::buildRight()
     m_files->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_files->setColumnWidth(0, 520);
     m_files->setColumnWidth(1, 100);
+    m_files->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_files, &QWidget::customContextMenuRequested, this, &TransferPage::fileMenu);
     b->addWidget(m_files, 1);
     m_summary = new QLabel;
     m_summary->setObjectName(QStringLiteral("muted"));
@@ -302,13 +310,81 @@ void TransferPage::buildMenu()
     m_menu->addAction(QStringLiteral("&Preview"), this, [this] { start(true, false); });
     m_menu->addAction(QStringLiteral("&Start Transfer"), this, [this] { start(false, true); })->setShortcut(QKeySequence(QStringLiteral("Ctrl+Return")));
     m_menu->addAction(QStringLiteral("S&top Transfer"), this, &TransferPage::stop);
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
     connect(m_menu, &QMenu::aboutToShow, this, [this] {
         const QList<QAction*> a = m_menu->actions();
-        a.at(0)->setEnabled(m_refreshBtn->isEnabled());
-        a.at(1)->setEnabled(m_previewBtn->isEnabled());
-        a.at(2)->setEnabled(m_startBtn->isEnabled());
-        a.at(3)->setEnabled(m_stopBtn->isEnabled());
+        const QString running = QStringLiteral("Wait for the transfer to end, or stop it.");
+        const QString startWhy = m_running ? running : m_startBtn->toolTip();
+        menus::setAvailable(a.at(0), m_refreshBtn->isEnabled(), running);
+        menus::setAvailable(a.at(1), m_previewBtn->isEnabled(),
+                            m_running ? running : m_method->currentData().toString() != QLatin1String("rsync") ? m_previewBtn->toolTip() : startWhy);
+        menus::setAvailable(a.at(2), m_startBtn->isEnabled(), startWhy);
+        menus::setAvailable(a.at(3), m_stopBtn->isEnabled(), QStringLiteral("Nothing is being sent."));
     });
+}
+
+void TransferPage::fileMenu(const QPoint& pos)
+{
+    const QModelIndex at = m_files->indexAt(pos);
+    if (!at.isValid()) return;
+    if (!m_files->selectionModel()->isRowSelected(at.row(), {}))   // the right-clicked file becomes the selection
+        m_files->selectionModel()->select(at, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    QList<int> rows;
+    for (const QModelIndex& i : m_files->selectionModel()->selectedRows()) rows << i.row();
+    if (rows.isEmpty()) return;
+    const QString running = QStringLiteral("Wait for the transfer to end, or stop it.");
+    QMenu m(this);
+    m.setToolTipsVisible(true);
+    QAction* leave = m.addAction(QStringLiteral("Remove from the List"), this, &TransferPage::leaveOutSelected);
+    menus::setAvailable(leave, !m_running, running, QStringLiteral("Leaves the file out of this transfer; it stays in the folder. Refresh lists it again."));
+    const QString local = QDir(source()).filePath(m_files->item(at.row(), 0)->data(Qt::UserRole).toString());
+    QAction* show = m.addAction(QStringLiteral("Show in Folder"), this, [local] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(local).absolutePath()));
+    });
+    menus::setAvailable(show, QFileInfo::exists(local), QStringLiteral("The file isn't in the folder any more."));
+    m.addSeparator();
+    menus::setAvailable(m.addAction(QStringLiteral("Refresh"), this, &TransferPage::listFiles), !m_running, running);
+    m.exec(m_files->viewport()->mapToGlobal(pos));
+}
+
+void TransferPage::leaveOutSelected()
+{
+    if (m_running) return;
+    QList<int> rows;
+    for (const QModelIndex& i : m_files->selectionModel()->selectedRows()) rows << i.row();
+    std::sort(rows.begin(), rows.end(), std::greater<int>());
+    for (int r : rows) {
+        const QString rel = m_files->item(r, 0)->data(Qt::UserRole).toString();
+        m_leftOut << rel;
+        m_total -= QFileInfo(QDir(source()).filePath(rel)).size();
+        m_files->removeRow(r);
+    }
+    m_total = qMax<qint64>(0, m_total);
+    showSummary();
+    updateButtons();
+    emit badgeChanged();
+}
+
+void TransferPage::showSummary()
+{
+    const QString from = source();
+    if (from.isEmpty() || !QFileInfo(from).isDir()) {
+        m_summary->setText(QStringLiteral("%1 doesn't exist yet: the Staging page's Add to Ready Folder makes it.").arg(QDir::toNativeSeparators(from)));
+        return;
+    }
+    QString text = QStringLiteral("%1, %2, in %3").arg(core::fmt::countOf(m_files->rowCount(), QStringLiteral("file"), QStringLiteral("files")),
+                                                       core::fmt::size(m_total), QDir::toNativeSeparators(from));
+    if (!m_leftOut.isEmpty())
+        text += QStringLiteral(" (%1 left out: Refresh lists them again)").arg(core::fmt::countOf(m_leftOut.size(), QStringLiteral("file"), QStringLiteral("files")));
+    m_summary->setText(text);
+}
+
+void TransferPage::unitsChanged()
+{
+    Page::unitsChanged();
+    for (int i = 0; i < m_files->rowCount(); ++i)
+        if (QTableWidgetItem* sz = m_files->item(i, 1)) sz->setText(core::fmt::size(sz->data(Qt::UserRole).toLongLong()));
+    if (m_files->rowCount() > 0 || !m_leftOut.isEmpty()) showSummary();
 }
 
 QString TransferPage::source() const
@@ -349,6 +425,7 @@ void TransferPage::listFiles()
     m_from->setPlaceholderText(QDir::toNativeSeparators(source()));
     m_files->setRowCount(0);
     m_total = 0;
+    m_leftOut.clear();   // everything in the folder is listed again
     const QString from = source();
     if (from.isEmpty() || !QFileInfo(from).isDir()) {
         m_summary->setText(QStringLiteral("%1 doesn't exist yet: the Staging page's Add to Ready Folder makes it.").arg(QDir::toNativeSeparators(from)));
@@ -367,12 +444,12 @@ void TransferPage::listFiles()
         name->setData(Qt::UserRole, files.at(i));
         m_files->setItem(i, 0, name);
         auto* sz = new QTableWidgetItem(core::fmt::size(size));
+        sz->setData(Qt::UserRole, size);   // shown again in other units (View > Units)
         sz->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         m_files->setItem(i, 1, sz);
         m_files->setItem(i, 2, new QTableWidgetItem(QStringLiteral("Waiting")));
     }
-    m_summary->setText(QStringLiteral("%1, %2, in %3").arg(core::fmt::countOf(files.size(), QStringLiteral("file"), QStringLiteral("files")),
-                                                          core::fmt::size(m_total), QDir::toNativeSeparators(from)));
+    showSummary();
     updateButtons();
     emit badgeChanged();
 }
@@ -440,6 +517,7 @@ void TransferPage::startRsync(bool dryRun)
     o.source = source();
     o.dryRun = dryRun;
     o.removeSent = m_remove->isChecked() && !dryRun;
+    o.leaveOut = m_leftOut;   // taken out of the list
     if (toServer) {
         const QString folder = m_to->text().trimmed().isEmpty() ? p->mediaFolder : m_to->text().trimmed();
         o.destination = QStringLiteral("%1@%2:%3").arg(p->user, p->host, folder);

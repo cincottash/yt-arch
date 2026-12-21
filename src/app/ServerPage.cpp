@@ -3,6 +3,7 @@
 #include "AppData.h"
 #include "Cards.h"
 #include "FileDialogs.h"
+#include "MenuHelp.h"
 #include "Net.h"
 #include "ServerDialog.h"
 #include "SshConnection.h"
@@ -203,6 +204,8 @@ QWidget* ServerPage::buildLeft()
         updateButtons();
     });
     connect(m_servers, &QListWidget::itemDoubleClicked, this, [this] { if (!m_conn->isOpen()) connectCurrent(); });
+    m_servers->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_servers, &QWidget::customContextMenuRequested, this, &ServerPage::serverMenu);
 
     lay->addWidget(m_cards->make(kStatus, &b));
     m_status = new QLabel(QStringLiteral("Not connected."));
@@ -232,7 +235,7 @@ QWidget* ServerPage::buildRight()
     m_upBtn = new QPushButton(QStringLiteral("Up"));
     m_upBtn->setToolTip(QStringLiteral("The folder above (Backspace)."));
     auto* home = new QPushButton(QStringLiteral("Media Folder"));
-    home->setToolTip(QStringLiteral("The server's media folder, as set in its settings."));
+    m_homeBtn = home;   // greyed out, saying why, when there's no media folder to open (updateButtons)
     m_pathEdit = new QLineEdit;
     m_pathEdit->setPlaceholderText(QStringLiteral("Folder on the Server"));
     m_refreshBtn = new QPushButton(QStringLiteral("Refresh"));
@@ -245,7 +248,6 @@ QWidget* ServerPage::buildRight()
     connect(home, &QPushButton::clicked, this, [this] {
         const core::SshProfile* p = currentProfile();
         if (p && !p->mediaFolder.isEmpty()) openFolder(p->mediaFolder);
-        else log(QStringLiteral("No media folder set for this server: Edit… sets one."));
     });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] { openFolder(m_pathEdit->text().trimmed()); });
     connect(m_refreshBtn, &QPushButton::clicked, this, [this] { openFolder(m_path); });
@@ -356,13 +358,59 @@ void ServerPage::buildMenu()
     m_menu->addAction(QStringLiteral("Open &Console Here"), this, [this] {
         if (const core::SshProfile* p = currentProfile()) emit openConsole(*p, m_path);
     });
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
     connect(m_menu, &QMenu::aboutToShow, this, [this] {
         const QList<QAction*> a = m_menu->actions();
         const bool open = m_conn->isOpen();
-        a.at(0)->setEnabled(!open && currentProfile());
-        a.at(1)->setEnabled(open);
-        for (int i = 4; i < a.size(); ++i) a.at(i)->setEnabled(open && !m_transferring);
+        const QString notOpen = currentProfile() ? QStringLiteral("Connect to the server first.") : QStringLiteral("Add a server first.");
+        menus::setAvailable(a.at(0), !open && currentProfile() && !m_connecting,
+                            open ? QStringLiteral("Already connected.") : m_connecting ? QStringLiteral("Connecting now.") : notOpen);
+        menus::setAvailable(a.at(1), open, QStringLiteral("Not connected."));
+        for (int i = 4; i < a.size(); ++i) {
+            if (a.at(i)->isSeparator()) continue;
+            QString why = !open ? notOpen : QStringLiteral("Wait for the files being copied, or stop them.");
+            bool on = open && !m_transferring;
+            if (on && a.at(i)->text() == QStringLiteral("D&ownload…") && selectedEntries().isEmpty()) {
+                on = false;
+                why = QStringLiteral("Choose files in the list first.");
+            }
+            menus::setAvailable(a.at(i), on, why);
+        }
     });
+}
+
+void ServerPage::serverMenu(const QPoint& pos)
+{
+    QListWidgetItem* it = m_servers->itemAt(pos);
+    const bool server = it && (it->flags() & Qt::ItemIsEnabled) && m_servers->row(it) < m_s.servers.size();
+    if (server && m_servers->currentItem() != it) m_servers->setCurrentItem(it);   // the right-clicked server becomes the chosen one
+    QMenu m(this);
+    m.setToolTipsVisible(true);
+    if (server) {
+        const bool open = m_conn->isOpen();
+        if (open) {
+            m.addAction(QStringLiteral("Disconnect"), this, &ServerPage::disconnect);
+        } else {
+            menus::setAvailable(m.addAction(QStringLiteral("Connect"), this, &ServerPage::connectCurrent), !m_connecting && !m_transferring,
+                                m_connecting ? QStringLiteral("Connecting now.") : QStringLiteral("Wait for the files being copied, or stop them."));
+        }
+        m.addSeparator();
+        menus::setAvailable(m.addAction(QStringLiteral("Edit…"), this, &ServerPage::editServer), !m_connecting, QStringLiteral("Connecting now."));
+        menus::setAvailable(m.addAction(QStringLiteral("Remove"), this, &ServerPage::removeServer), !m_connecting, QStringLiteral("Connecting now."));
+        m.addSeparator();
+    }
+    m.addAction(QStringLiteral("Add Server…"), this, &ServerPage::addServer);
+    m.exec(m_servers->viewport()->mapToGlobal(pos));
+}
+
+QString ServerPage::whyNoMediaFolder() const
+{
+    const core::SshProfile* p = currentProfile();
+    if (!p) return QStringLiteral("Add a server first.");
+    if (!m_conn->isOpen()) return QStringLiteral("Connect to the server first.");
+    if (m_transferring) return QStringLiteral("Wait for the files being copied, or stop them.");
+    if (p->mediaFolder.isEmpty()) return QStringLiteral("No media folder set for this server: Edit… sets one.");
+    return {};
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -775,15 +823,21 @@ void ServerPage::rowMenu(const QPoint& pos)
     const QList<RemoteEntry> sel = selectedEntries();
     if (!m_conn->isOpen()) return;
     QMenu m(this);
+    m.setToolTipsVisible(true);
     const bool one = sel.size() == 1;
+    const QString busy = QStringLiteral("Wait for the files being copied, or stop them.");
+    const QString none = QStringLiteral("Choose files in the list first.");
     if (one && sel.first().isDir)
         m.addAction(QStringLiteral("Open"), this, [this, sel] { openFolder(core::joinRemote(m_path, sel.first().name)); });
-    m.addAction(QStringLiteral("Rename…"), this, &ServerPage::renameSelected)->setEnabled(one && !m_transferring);
-    m.addAction(QStringLiteral("Delete…"), this, &ServerPage::deleteSelected)->setEnabled(!sel.isEmpty() && !m_transferring);
+    menus::setAvailable(m.addAction(QStringLiteral("Rename…"), this, &ServerPage::renameSelected), one && !m_transferring,
+                        m_transferring ? busy : sel.isEmpty() ? none : QStringLiteral("Choose one file or folder to rename."));
+    menus::setAvailable(m.addAction(QStringLiteral("Delete…"), this, &ServerPage::deleteSelected), !sel.isEmpty() && !m_transferring,
+                        m_transferring ? busy : none);
     m.addSeparator();
-    m.addAction(QStringLiteral("New Folder…"), this, &ServerPage::newFolder)->setEnabled(!m_transferring);
-    m.addAction(QStringLiteral("Download…"), this, &ServerPage::downloadSelected)->setEnabled(!sel.isEmpty() && !m_transferring);
-    m.addAction(QStringLiteral("Upload Files Here…"), this, &ServerPage::uploadFiles)->setEnabled(!m_transferring);
+    menus::setAvailable(m.addAction(QStringLiteral("New Folder…"), this, &ServerPage::newFolder), !m_transferring, busy);
+    menus::setAvailable(m.addAction(QStringLiteral("Download…"), this, &ServerPage::downloadSelected), !sel.isEmpty() && !m_transferring,
+                        m_transferring ? busy : none);
+    menus::setAvailable(m.addAction(QStringLiteral("Upload Files Here…"), this, &ServerPage::uploadFiles), !m_transferring, busy);
     m.addSeparator();
     const QString path = one ? core::joinRemote(m_path, sel.first().name) : m_path;
     m.addAction(QStringLiteral("Copy Path"), this, [path] { QApplication::clipboard()->setText(path); });
@@ -809,6 +863,10 @@ void ServerPage::updateButtons()
                        static_cast<QWidget*>(m_newFolderBtn), static_cast<QWidget*>(m_uploadBtn)})
         w->setEnabled(open && !m_transferring);
     m_downloadBtn->setEnabled(open && !m_transferring && !selectedEntries().isEmpty());
+    // Media Folder: greyed out with the reason, never a click that only answers in the Activity log.
+    const QString noMedia = whyNoMediaFolder();
+    m_homeBtn->setEnabled(noMedia.isEmpty());
+    m_homeBtn->setToolTip(noMedia.isEmpty() ? QStringLiteral("The server's media folder, as set in its settings.") : noMedia);
     m_stopBtn->setEnabled(m_transferring);
     if (!open) {
         m_emptyText->setText(have ? QStringLiteral("Not Connected") : QStringLiteral("Add a Server to Start"));

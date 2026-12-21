@@ -2,11 +2,13 @@
 
 #include "AppData.h"
 #include "Cards.h"
+#include "MenuHelp.h"
 #include "Net.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -31,8 +33,11 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTime>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -147,6 +152,16 @@ NetworkPage::NetworkPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     m_menu->addAction(QStringLiteral("&Disconnect VPN"), this, [this] { vpnConnect(false); });
     m_menu->addSeparator();
     m_menu->addAction(QStringLiteral("&Update DuckDNS Now"), this, &NetworkPage::duckUpdate);
+    // Greyed-out commands say why (hovered); they work again when the menu closes.
+    connect(m_menu, &QMenu::aboutToShow, this, [this] {
+        const QList<QAction*> a = m_menu->actions();
+        const bool tool = !expressVpnTool().isEmpty();
+        const QString noTool = QStringLiteral("ExpressVPN's command-line tool wasn't found (it comes with the ExpressVPN app 12.69 or newer).");
+        menus::setAvailable(a.at(2), m_vpnConnect->isEnabled() && tool, !tool ? noTool : QStringLiteral("Already connected."));
+        menus::setAvailable(a.at(3), m_vpnDisconnect->isEnabled() && tool, !tool ? noTool : QStringLiteral("Not connected."));
+        menus::setAvailable(a.at(5), !m_duckDomains->text().trimmed().isEmpty() && !m_duckToken->text().trimmed().isEmpty(),
+                            QStringLiteral("Type the domain and the token in the DuckDNS card first."));
+    });
 }
 
 NetworkPage::~NetworkPage() = default;
@@ -284,6 +299,7 @@ QWidget* NetworkPage::buildRight()
     connect(m_devices, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         const int row = m_devices->rowAt(pos.y());
         if (row < 0) return;
+        if (!m_devices->selectionModel()->isRowSelected(row, {})) m_devices->selectRow(row);   // the right-clicked row becomes the selection
         const QString ip = m_devices->item(row, 1)->text();
         const QString dns = m_devices->item(row, 0)->toolTip();
         QMenu m(this);
@@ -297,6 +313,39 @@ QWidget* NetworkPage::buildRight()
     m_hosts->setColumnWidth(0, 280);
     m_hosts->setColumnWidth(1, 220);
     m_hosts->setColumnWidth(2, 180);
+    m_hosts->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_hosts, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int row = m_hosts->rowAt(pos.y());
+        if (row < 0) return;
+        if (!m_hosts->selectionModel()->isRowSelected(row, {})) m_hosts->selectRow(row);   // the right-clicked row becomes the selection
+        QList<int> rows;
+        for (const QModelIndex& i : m_hosts->selectionModel()->selectedRows()) rows << i.row();
+        std::sort(rows.begin(), rows.end());
+        QStringList domains, addresses;
+        for (int r : std::as_const(rows)) {
+            const QString d = m_hosts->item(r, 0) ? m_hosts->item(r, 0)->text() : QString();
+            for (const QString& one : d.split(QStringLiteral(", "), Qt::SkipEmptyParts)) domains << one.trimmed();
+            if (m_hosts->item(r, 1)) addresses << m_hosts->item(r, 1)->text();
+        }
+        // The right-clicked host's first domain, with https when it has a certificate.
+        const QString first = m_hosts->item(row, 0) ? m_hosts->item(row, 0)->text().section(QStringLiteral(", "), 0, 0).trimmed() : QString();
+        const bool ssl = m_hosts->item(row, 2) && m_hosts->item(row, 2)->text() != QLatin1String("None");
+        QMenu m(this);
+        m.setToolTipsVisible(true);
+        menus::setAvailable(m.addAction(domains.size() == 1 ? QStringLiteral("Copy Domain") : QStringLiteral("Copy Domains"), this,
+                                        [domains] { QApplication::clipboard()->setText(domains.join(QLatin1Char('\n'))); }),
+                            !domains.isEmpty(), QStringLiteral("No domain listed."));
+        menus::setAvailable(m.addAction(addresses.size() == 1 ? QStringLiteral("Copy Address") : QStringLiteral("Copy Addresses"), this,
+                                        [addresses] { QApplication::clipboard()->setText(addresses.join(QLatin1Char('\n'))); }),
+                            !addresses.isEmpty(), QStringLiteral("No address listed."));
+        m.addSeparator();
+        QAction* open = m.addAction(QStringLiteral("Open in Browser"), this, [first, ssl] {
+            QDesktopServices::openUrl(QUrl((ssl ? QStringLiteral("https://") : QStringLiteral("http://")) + first));
+        });
+        menus::setAvailable(open, !first.isEmpty(), QStringLiteral("No domain listed."),
+                            first.isEmpty() ? QString() : (ssl ? QStringLiteral("https://") : QStringLiteral("http://")) + first);
+        m.exec(m_hosts->viewport()->mapToGlobal(pos));
+    });
     b->addWidget(m_hosts, 1);
     lay->addWidget(m_cards->make(kActivity, &b), 1);
     m_log = new QPlainTextEdit;
