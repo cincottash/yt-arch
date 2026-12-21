@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QList>
 #include <QString>
+#include <atomic>
 #include <functional>
 
 struct _LIBSSH2_SESSION;
@@ -57,6 +58,9 @@ public:
                  HostKey* hostKey = nullptr, QString* fingerprint = nullptr);
     void disconnect();
     bool isConnected() const { return m_session != nullptr; }
+    // From another thread: the network connection is cut, so a call that waits on it (a server that stopped
+    // answering) fails at once instead of after the 30-second time limit. disconnect() still has to follow.
+    void abort();
 
     // Runs a command (through the server's shell) and collects what it prints. cancel() is asked now and then.
     bool exec(const QString& command, QByteArray* out, QByteArray* err, int* exitCode, QString* error,
@@ -101,6 +105,8 @@ private:
     _LIBSSH2_SFTP* m_sftp = nullptr;
     _LIBSSH2_CHANNEL* m_shell = nullptr;
     qintptr m_socket = -1;
+    std::atomic<qintptr> m_live{-1};      // the socket, for abort() from another thread
+    std::atomic<bool> m_aborted{false};   // abort() closed it
 };
 
 // A quoted argument for a POSIX shell: 'it'\''s'.

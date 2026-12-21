@@ -220,8 +220,21 @@ void SshSession::disconnect()
         libssh2_session_free(m_session);
         m_session = nullptr;
     }
-    closeSocket(m_socket);
+    // Whoever takes the socket out of m_live closes it: here, or abort() from another thread before (never twice).
+    // (A connected socket is always in m_live until then.)
+    if (m_live.exchange(-1) >= 0) closeSocket(m_socket);
+    m_aborted = false;
     m_socket = -1;
+}
+
+void SshSession::abort()
+{
+    // Closed, not only shut down: on Windows a shutdown() didn't wake a libssh2 call already waiting (it kept
+    // trying until its 30-second limit). disconnect() then doesn't close it a second time.
+    const qintptr s = m_live.exchange(-1);
+    if (s < 0) return;
+    m_aborted = true;
+    closeSocket(s);
 }
 
 bool SshSession::connect(const SshProfile& p, const QString& secret, const QString& knownHostsFile, bool acceptNewKey, QString* error,
@@ -256,6 +269,7 @@ bool SshSession::connect(const SshProfile& p, const QString& secret, const QStri
     }
     freeaddrinfo(found);
     if (m_socket < 0) return fail(QStringLiteral("%1 doesn't answer on port %2.").arg(p.host).arg(p.port));
+    m_live = m_socket;
     {
         // Keys typed into the console go out at once (as OpenSSH does for an interactive session), not held back by
         // Nagle's algorithm until the last little packet was acknowledged.
