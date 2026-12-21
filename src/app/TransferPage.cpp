@@ -10,6 +10,7 @@
 #include "StagingPage.h"
 #include "core/Format.h"
 #include "core/Rsync.h"
+#include "core/SshKeys.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -583,6 +584,7 @@ void TransferPage::startRsync(bool dryRun)
         const QString folder = m_to->text().trimmed().isEmpty() ? p->mediaFolder : m_to->text().trimmed();
         o.destination = QStringLiteral("%1@%2:%3").arg(p->user, p->host, folder);
         o.port = p->port;
+        if (p->wslKey) o.identity = core::sshkeys::wslIdentity();   // copied there by Set Up Key Sign-In
     } else {
         o.destination = m_to->text().trimmed();
     }

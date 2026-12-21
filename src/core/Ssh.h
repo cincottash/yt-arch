@@ -23,6 +23,7 @@ struct SshProfile {
     QString auth = QStringLiteral("key");   // key, password, agent
     QString keyFile;                    // private key (empty: the usual ones in ~/.ssh)
     QString mediaFolder;                // where the Jellyfin library is on the server, e.g. /srv/media
+    bool wslKey = false;                // Set Up Key Sign-In put a copy of the key in WSL: rsync signs in with it
 
     bool isValid() const { return !host.isEmpty() && !user.isEmpty(); }
     QJsonObject toJson() const;
@@ -77,6 +78,10 @@ public:
     bool shellClosed() const;
     int socket() const { return int(m_socket); }
 
+    // A second known_hosts file, only read: a server whose key is in it counts as trusted (and is added to the app's
+    // own file) without the first-connection question. The app sets OpenSSH's own ~/.ssh/known_hosts, so a server
+    // already trusted with `ssh` on this PC isn't asked about again. Empty: none (the default).
+    static void setAlsoTrusted(const QString& knownHostsFile);
     static QString lastError(_LIBSSH2_SESSION* s);
     static QString defaultKeyFile();                              // ~/.ssh/id_ed25519, else id_rsa, else ""
 

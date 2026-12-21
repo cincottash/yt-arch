@@ -24,9 +24,12 @@ QStringList wslArgs(const Options& o)
                      QStringLiteral("--protect-args"), QStringLiteral("--no-inc-recursive"), QStringLiteral("--info=progress2,name1")};
     const bool remote = o.destination.contains(QLatin1Char('@')) && o.destination.contains(QLatin1Char(':')) &&
                         !QRegularExpression(QStringLiteral("^[A-Za-z]:[\\\\/]")).match(o.destination).hasMatch();
-    if (remote)
-        a << QStringLiteral("-e")
-          << QStringLiteral("ssh -p %1 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15").arg(o.port);
+    if (remote) {
+        // rsync splits this at spaces without a shell; ssh expands the ~ of -i itself.
+        QString ssh = QStringLiteral("ssh -p %1").arg(o.port);
+        if (!o.identity.isEmpty() && !o.identity.contains(QLatin1Char(' '))) ssh += QStringLiteral(" -i ") + o.identity;
+        a << QStringLiteral("-e") << ssh + QStringLiteral(" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15");
+    }
     if (o.dryRun) a << QStringLiteral("--dry-run");
     if (o.removeSent) a << QStringLiteral("--remove-source-files");
     for (QString rel : o.leaveOut) {

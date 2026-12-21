@@ -83,7 +83,7 @@ QJsonObject SshProfile::toJson() const
 {
     return QJsonObject{{QStringLiteral("name"), name},   {QStringLiteral("host"), host},       {QStringLiteral("port"), port},
                        {QStringLiteral("user"), user},   {QStringLiteral("auth"), auth},       {QStringLiteral("key_file"), keyFile},
-                       {QStringLiteral("media_folder"), mediaFolder}};
+                       {QStringLiteral("media_folder"), mediaFolder}, {QStringLiteral("wsl_key"), wslKey}};
 }
 
 SshProfile SshProfile::fromJson(const QJsonObject& o)
@@ -97,8 +97,19 @@ SshProfile SshProfile::fromJson(const QJsonObject& o)
     if (p.auth != QLatin1String("password") && p.auth != QLatin1String("agent")) p.auth = QStringLiteral("key");
     p.keyFile = o.value(QLatin1String("key_file")).toString();
     p.mediaFolder = o.value(QLatin1String("media_folder")).toString();
+    p.wslKey = o.value(QLatin1String("wsl_key")).toBool();
     return p;
 }
+
+namespace {
+QString& alsoTrustedFile()
+{
+    static QString f;
+    return f;
+}
+}  // namespace
+
+void SshSession::setAlsoTrusted(const QString& knownHostsFile) { alsoTrustedFile() = knownHostsFile; }
 
 SshSession::SshSession() { initOnce(); }
 
@@ -201,6 +212,16 @@ bool SshSession::connect(const SshProfile& p, const QString& secret, const QStri
                                    "reinstalled, or that someone is in between. Not connected.").arg(fp));
     }
     if (check != LIBSSH2_KNOWNHOST_CHECK_MATCH) {
+        // Already trusted with OpenSSH on this PC (the same key for this address): no question, it's taken over.
+        if (!acceptNewKey && !alsoTrustedFile().isEmpty() && QFileInfo::exists(alsoTrustedFile())) {
+            LIBSSH2_KNOWNHOSTS* other = libssh2_knownhost_init(m_session);
+            const QByteArray otherFile = QFile::encodeName(alsoTrustedFile());
+            if (other && libssh2_knownhost_readfile(other, otherFile.constData(), LIBSSH2_KNOWNHOST_FILE_OPENSSH) >= 0 &&
+                libssh2_knownhost_checkp(other, p.host.toUtf8().constData(), p.port, key, keyLen,
+                                         LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW, nullptr) == LIBSSH2_KNOWNHOST_CHECK_MATCH)
+                acceptNewKey = true;
+            if (other) libssh2_knownhost_free(other);
+        }
         if (!acceptNewKey) {
             libssh2_knownhost_free(kh);
             if (hostKey) *hostKey = HostKey::Unknown;

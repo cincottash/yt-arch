@@ -12,6 +12,7 @@
 #include "Tools.h"
 #include "YouTubePage.h"
 #include "core/SampleEngine.h"
+#include "core/Ssh.h"
 #include "core/YtDlpEngine.h"
 
 #ifdef Q_OS_WIN
@@ -247,6 +248,8 @@ int main(int argc, char* argv[])
     }
     Settings settings;
     settings.load(appdata::settingsFile());
+    // A server already trusted with OpenSSH on this PC (`ssh user@host`) isn't asked about again; the file is only read.
+    core::SshSession::setAlsoTrusted(QDir::home().filePath(QStringLiteral(".ssh/known_hosts")));
 
     Tools tools(QDir(appdata::folder()).filePath(QStringLiteral("tools")));
     core::YtDlpEngine realEngine;
