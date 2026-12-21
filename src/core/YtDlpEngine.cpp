@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -243,7 +244,9 @@ QStringList YtDlpEngine::downloadArgs(const Job& job, const EngineOptions& o, co
     QStringList a = {
         QStringLiteral("--newline"), QStringLiteral("--no-colors"), QStringLiteral("--progress"), QStringLiteral("--no-simulate"),
         QStringLiteral("--progress-template"), QStringLiteral("download:[yta] %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s"),
-        QStringLiteral("--print"), QStringLiteral("after_move:[yta-file] %(filepath)s"),
+        // As JSON ("j"): the plain form drops characters the console can't show, such as the full-width ＂ that
+        // --windows-filenames puts for a title's ", and the file wasn't found (2026-12-20).
+        QStringLiteral("--print"), QStringLiteral("after_move:[yta-file] %(filepath)j"),
         QStringLiteral("--no-playlist"), QStringLiteral("--continue"), QStringLiteral("--windows-filenames"),
         QStringLiteral("--retries"), QStringLiteral("10"), QStringLiteral("--fragment-retries"), QStringLiteral("10"),
         QStringLiteral("--socket-timeout"), QStringLiteral("30"), QStringLiteral("--no-mtime"),
@@ -318,6 +321,36 @@ Outcome::Code YtDlpEngine::classify(const QString& error, QString* note)
     return code;
 }
 
+QString YtDlpEngine::filePathOf(const QString& printed)
+{
+    const QString s = printed.trimmed();
+    if (s.startsWith(QLatin1Char('"'))) {
+        const QJsonArray a = QJsonDocument::fromJson((QLatin1Char('[') + s + QLatin1Char(']')).toUtf8()).array();
+        if (!a.isEmpty() && a.first().isString()) return a.first().toString();
+    }
+    return s;
+}
+
+QString YtDlpEngine::findVideoFile(const QString& folder, const QString& videoId)
+{
+    if (folder.isEmpty() || videoId.isEmpty()) return {};
+    static const QStringList kVideo = {QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("m4a"),
+                                       QStringLiteral("mp3"), QStringLiteral("opus"), QStringLiteral("mov")};
+    const QString tag = QLatin1Char('[') + videoId + QLatin1Char(']');
+    QString best;
+    QDateTime newest;
+    QDirIterator it(folder, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo fi(it.next());
+        if (!kVideo.contains(fi.suffix().toLower()) || !fi.completeBaseName().endsWith(tag)) continue;
+        if (best.isEmpty() || fi.lastModified() > newest) {
+            best = fi.absoluteFilePath();
+            newest = fi.lastModified();
+        }
+    }
+    return best;
+}
+
 bool YtDlpEngine::parseProgress(const QString& line, qint64* done, qint64* total)
 {
     if (!line.startsWith(kProgressTag)) return false;
@@ -375,7 +408,7 @@ void YtDlpEngine::onOutput(Run* r)
             r->lastTotal = qMax<qint64>(total, done);
             emit progress(r->job.videoId, r->base + done, r->base + qMax<qint64>(total, done));
         } else if (line.startsWith(kFileTag)) {
-            r->file = line.mid(kFileTag.size()).trimmed();
+            r->file = filePathOf(line.mid(kFileTag.size()));
         }
     }
 }
@@ -391,7 +424,14 @@ void YtDlpEngine::onDone(Run* r, int exitCode)
     if (!cancelled) {
         const QString info = QDir(m_work).filePath(id + QStringLiteral(".info.json"));
         // The video file is what counts: with --ignore-errors a missing subtitle ends yt-dlp with exit code 1 even
-        // though the video arrived.
+        // though the video arrived. If the reported path isn't there, the file is looked for by the video's id.
+        if (r->file.isEmpty() || !QFileInfo::exists(r->file)) {
+            const QString found = findVideoFile(r->job.showFolder, id);
+            if (!found.isEmpty()) {
+                if (!r->file.isEmpty()) emit detail(QStringLiteral("yt-dlp named %1, found it as %2.").arg(r->file, found));
+                r->file = found;
+            }
+        }
         if (!r->file.isEmpty() && QFileInfo::exists(r->file)) {
             if (exitCode != 0) {
                 const QString err = lastError(r->errors);

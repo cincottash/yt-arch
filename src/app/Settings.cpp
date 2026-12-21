@@ -44,6 +44,7 @@ void fields(Settings& s, F&& f)
     f("torrent_down_kib", s.torrentDownKiB);
     f("torrent_up_kib", s.torrentUpKiB);
     f("torrent_save_to", s.torrentSaveTo);
+    f("torrent_vpn_only", s.torrentVpnOnly);
     f("qbt_url", s.qbtUrl);
     f("qbt_user", s.qbtUser);
     f("torrents_table_state", s.torrentsTableState);

@@ -17,6 +17,7 @@
 
 #include "BuiltinTorrents.h"
 
+#include "NetAdapters.h"
 #include "core/Format.h"
 
 #include <QDateTime>
@@ -49,16 +50,34 @@ QString hexOf(const lt::sha1_hash& h)
 
 QString text(const std::string& s) { return QString::fromStdString(s); }
 
-lt::settings_pack pack(const BuiltinOptions& o)
+// bound: only through the VPN, its addresses (listened on and connected from); waiting: the VPN is off, so the
+// engine listens nowhere (and the session is paused besides).
+lt::settings_pack pack(const BuiltinOptions& o, const QStringList& bound, bool waiting)
 {
     lt::settings_pack p;
     p.set_int(lt::settings_pack::alert_mask, lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage);
     const std::string port = std::to_string(qBound(0, o.port, 65535));
-    p.set_str(lt::settings_pack::listen_interfaces, o.loopbackOnly ? "127.0.0.1:" + port : "0.0.0.0:" + port + ",[::]:" + port);
+    std::string listen, out;
+    if (o.loopbackOnly) {
+        listen = "127.0.0.1:" + port;
+    } else if (o.vpnOnly) {
+        if (!waiting)
+            for (const QString& ip : bound) {
+                const std::string a = ip.toStdString();
+                listen += (listen.empty() ? "" : ",") + (ip.contains(QLatin1Char(':')) ? "[" + a + "]" : a) + ":" + port;
+                out += (out.empty() ? "" : ",") + a;
+            }
+    } else {
+        listen = "0.0.0.0:" + port + ",[::]:" + port;
+    }
+    p.set_str(lt::settings_pack::listen_interfaces, listen);
+    p.set_str(lt::settings_pack::outgoing_interfaces, out);
+    // Through the VPN, nothing goes to the home network: no router port mapping, no local peer discovery.
+    const bool homeNetwork = !o.loopbackOnly && !o.vpnOnly;
     p.set_bool(lt::settings_pack::enable_dht, !o.loopbackOnly);
-    p.set_bool(lt::settings_pack::enable_lsd, !o.loopbackOnly);
-    p.set_bool(lt::settings_pack::enable_upnp, !o.loopbackOnly);
-    p.set_bool(lt::settings_pack::enable_natpmp, !o.loopbackOnly);
+    p.set_bool(lt::settings_pack::enable_lsd, homeNetwork);
+    p.set_bool(lt::settings_pack::enable_upnp, homeNetwork);
+    p.set_bool(lt::settings_pack::enable_natpmp, homeNetwork);
     p.set_int(lt::settings_pack::download_rate_limit, qMax(0, o.downKiB) * 1024);
     p.set_int(lt::settings_pack::upload_rate_limit, qMax(0, o.upKiB) * 1024);
     p.set_str(lt::settings_pack::user_agent, std::string(APP_NAME "/" APP_VERSION " libtorrent/") + lt::version());
@@ -145,6 +164,64 @@ BuiltinTorrents::BuiltinTorrents(QObject* parent) : TorrentEngine(parent), d(std
 {
     m_saveTimer.setInterval(5 * 60 * 1000);
     connect(&m_saveTimer, &QTimer::timeout, this, [this] { saveAll(false); });
+    m_netTimer.setInterval(3000);
+    connect(&m_netTimer, &QTimer::timeout, this, &BuiltinTorrents::checkNetwork);
+}
+
+void BuiltinTorrents::applyAll()
+{
+    if (d->ses) d->ses->apply_settings(pack(m_opt, m_bound, m_waiting));
+}
+
+void BuiltinTorrents::checkNetwork()
+{
+    if (!d->ses) return;
+    if (!m_opt.vpnOnly || m_opt.loopbackOnly) {
+        const bool changed = m_waiting || !m_bound.isEmpty();
+        if (m_waiting) d->ses->resume();
+        m_waiting = false;
+        m_bound.clear();
+        m_vpnName.clear();
+        if (changed) {
+            applyAll();
+            emit message(QStringLiteral("The built-in engine uses any connection again."));
+            emit networkChanged();
+        }
+        return;
+    }
+    const QList<netadapters::Adapter> all = netadapters::list();
+    const netadapters::Adapter* vpn = netadapters::connectedVpn(all);
+    if (!vpn) {
+        if (m_waiting) return;
+        m_waiting = true;
+        m_bound.clear();
+        m_vpnName.clear();
+        d->ses->pause();   // first: nothing more is sent
+        applyAll();
+        emit message(QStringLiteral("The VPN isn't connected: the built-in engine waits, and sends nothing until it is."));
+        emit networkChanged();
+        return;
+    }
+    if (!m_waiting && vpn->addresses == m_bound) return;
+    const bool wasWaiting = m_waiting;
+    m_bound = vpn->addresses;
+    m_vpnName = vpn->name == vpn->description ? vpn->name : QStringLiteral("%1, %2").arg(vpn->name, vpn->description);
+    m_waiting = false;
+    applyAll();
+    if (wasWaiting) d->ses->resume();
+    emit message(QStringLiteral("Only through the VPN: %1 (%2).").arg(m_vpnName, m_bound.join(QStringLiteral(", "))));
+    emit networkChanged();
+}
+
+QString BuiltinTorrents::statusLine() const
+{
+    if (!d->ses) return QStringLiteral("Stopped.");
+    if (m_opt.vpnOnly && !m_opt.loopbackOnly) {
+        if (m_waiting) return QStringLiteral("Waiting for the VPN: nothing is sent until it connects.");
+        return QStringLiteral("Running, on port %1, only through the VPN (%2).").arg(listenPort()).arg(m_vpnName);
+    }
+    const int port = listenPort();
+    return port > 0 ? QStringLiteral("Running, on port %1.").arg(port) : QStringLiteral("Running.");
 }
 
 BuiltinTorrents::~BuiltinTorrents() { stop(); }
@@ -158,8 +235,25 @@ int BuiltinTorrents::listenPort() const { return d->ses ? int(d->ses->listen_por
 
 void BuiltinTorrents::setOptions(const BuiltinOptions& o)
 {
+    const bool vpnBefore = m_opt.vpnOnly;
     m_opt = o;
-    if (d->ses) d->ses->apply_settings(pack(o));
+    if (!d->ses) return;
+    if (o.vpnOnly && !vpnBefore && !o.loopbackOnly) {
+        // Turned on while running: everything stops first, then the check binds to the VPN and resumes, if it's on.
+        m_waiting = true;
+        m_bound.clear();
+        m_vpnName.clear();
+        d->ses->pause();
+        applyAll();
+        checkNetwork();
+        if (m_waiting) {
+            emit message(QStringLiteral("The VPN isn't connected: the built-in engine waits, and sends nothing until it is."));
+            emit networkChanged();
+        }
+        return;
+    }
+    applyAll();
+    checkNetwork();
 }
 
 QString BuiltinTorrents::saveFolder(const QString& chosen) const
@@ -182,6 +276,20 @@ void BuiltinTorrents::start(Done done)
     d->resumeDir = m_opt.stateFolder + QStringLiteral("/resume");
     d->sessionFile = m_opt.stateFolder + QStringLiteral("/session.dat");
     QDir().mkpath(d->resumeDir);
+    // Only through the VPN: the binding is known before the session exists, so not a single packet goes out another way.
+    m_waiting = false;
+    m_bound.clear();
+    m_vpnName.clear();
+    m_external.clear();
+    if (m_opt.vpnOnly && !m_opt.loopbackOnly) {
+        const QList<netadapters::Adapter> all = netadapters::list();
+        if (const netadapters::Adapter* vpn = netadapters::connectedVpn(all)) {
+            m_bound = vpn->addresses;
+            m_vpnName = vpn->name == vpn->description ? vpn->name : QStringLiteral("%1, %2").arg(vpn->name, vpn->description);
+        } else {
+            m_waiting = true;
+        }
+    }
     try {
         lt::session_params params;
         QFile sf(d->sessionFile);
@@ -189,8 +297,9 @@ void BuiltinTorrents::start(Done done)
             const QByteArray b = sf.readAll();
             params = lt::read_session_params(lt::span<char const>(b.constData(), b.size()), lt::session::save_dht_state);
         }
-        params.settings = pack(m_opt);
+        params.settings = pack(m_opt, m_bound, m_waiting);
         d->ses = std::make_unique<lt::session>(std::move(params));
+        if (m_waiting) d->ses->pause();
     } catch (const std::exception& e) {
         d->ses.reset();
         done(false, QStringLiteral("The built-in engine didn't start: %1").arg(text(e.what())));
@@ -215,15 +324,20 @@ void BuiltinTorrents::start(Done done)
         ++picked;
     }
     m_saveTimer.start();
+    m_netTimer.start();
     done(true, QString());
     if (picked > 0)
         emit message(QStringLiteral("Picked up %1 from the last run.").arg(core::fmt::countOf(picked, QStringLiteral("torrent"), QStringLiteral("torrents"))));
+    if (m_opt.vpnOnly && !m_opt.loopbackOnly)
+        emit message(m_waiting ? QStringLiteral("The VPN isn't connected: the built-in engine waits, and sends nothing until it is.")
+                               : QStringLiteral("Only through the VPN: %1 (%2).").arg(m_vpnName, m_bound.join(QStringLiteral(", "))));
 }
 
 void BuiltinTorrents::stop()
 {
     if (!d->ses) return;
     m_saveTimer.stop();
+    m_netTimer.stop();
     d->ses->set_alert_notify([] {});
     saveAll(true);
     try {
@@ -240,6 +354,10 @@ void BuiltinTorrents::stop()
     d->ses.reset();
     d->flushing.clear();
     d->onDisk.clear();
+    m_waiting = false;
+    m_bound.clear();
+    m_vpnName.clear();
+    m_external.clear();
 }
 
 void BuiltinTorrents::saveAll(bool wait)
@@ -285,6 +403,13 @@ void BuiltinTorrents::drain()
             m->handle.save_resume_data(lt::torrent_handle::save_info_dict);   // a magnet link's details arrived
         } else if (const auto* f = lt::alert_cast<lt::torrent_finished_alert>(a)) {
             f->handle.save_resume_data(lt::torrent_handle::save_info_dict);
+        } else if (const auto* ea = lt::alert_cast<lt::external_ip_alert>(a)) {
+            const QString ip = text(ea->external_address.to_string());
+            if (ip != m_external) {
+                m_external = ip;
+                emit message(QStringLiteral("Peers see this PC as %1.").arg(ip));
+                emit networkChanged();
+            }
         } else if (const auto* cf = lt::alert_cast<lt::cache_flushed_alert>(a)) {
             if (cf->handle.is_valid()) {
                 const QString hash = hexOf(cf->handle.info_hashes().get_best());

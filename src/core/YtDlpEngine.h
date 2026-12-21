@@ -48,6 +48,11 @@ public:
     static Outcome::Code classify(const QString& error, QString* note);
     // One progress line from the template in downloadArgs: "[yta] <done> <total> <estimate>".
     static bool parseProgress(const QString& line, qint64* done, qint64* total);
+    // The path printed by --print "%(filepath)j": a JSON string ("D:\\Lib\\\uff02Title\uff02 [id].mkv"); a plain one is
+    // taken as it is.
+    static QString filePathOf(const QString& printed);
+    // The video file whose name ends in "[id]" somewhere in folder (not a thumbnail, subtitle or part file).
+    static QString findVideoFile(const QString& folder, const QString& videoId);
 
 private:
     struct Run {

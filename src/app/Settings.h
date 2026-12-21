@@ -86,6 +86,7 @@ struct Settings {
     int torrentPort = 0;                 // the built-in engine's port; 0: one is picked at its first start and kept
     int torrentDownKiB = 0;              // its speed limits in KiB/s; 0: none
     int torrentUpKiB = 0;
+    bool torrentVpnOnly = false;         // the built-in engine only through the VPN (nothing sent while it's off)
     QString torrentSaveTo;               // the Save To folder last chosen; empty: the engine's default folder
     QByteArray torrentsTableState;
     QStringList torrentsLeftCards, torrentsRightCards;

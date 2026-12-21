@@ -15,6 +15,7 @@ struct BuiltinOptions {
     QString defaultSave;         // where a torrent goes when no folder is chosen
     int port = 0;                // the port other peers reach this PC on; 0: any free port
     int downKiB = 0, upKiB = 0;  // speed limits in KiB/s; 0: no limit
+    bool vpnOnly = false;        // only through the VPN's adapter; while the VPN is off, nothing is sent
     bool loopbackOnly = false;   // tests: only 127.0.0.1, no DHT, no peer discovery, no router port mapping
 };
 
@@ -29,6 +30,12 @@ public:
     bool running() const;
     int listenPort() const;                     // the port it listens on (0 when stopped)
     static QString libraryVersion();            // "2.1.2"
+    // Only through the VPN: true while the VPN is off (the engine is paused and sends nothing).
+    bool waitingForVpn() const { return m_waiting; }
+    QString vpnName() const { return m_vpnName; }               // the VPN adapter in use, when one is
+    QStringList boundAddresses() const { return m_bound; }      // its addresses
+    QString externalAddress() const { return m_external; }      // the address peers and trackers see
+    QString statusLine() const;                                  // "Running, on port 51413, through the VPN (...)."
 
     QString name() const override { return QStringLiteral("Built-In Engine"); }
     void start(Done done) override;
@@ -45,8 +52,13 @@ public:
     static bool makeTorrent(const QString& file, const QString& torrentOut, QString* error);
     void connectPeer(const QString& hash, const QString& host, int port);
 
+signals:
+    void networkChanged();                      // the VPN came or went, or the address peers see changed
+
 private:
     void drain();                               // libtorrent's alerts: saved state, errors
+    void checkNetwork();                        // only through the VPN: follow it as it comes and goes
+    void applyAll();
     void saveAll(bool wait);
     QString addBytes(const QByteArray& data, const QString& savePath);
     QString saveFolder(const QString& chosen) const;
@@ -56,4 +68,8 @@ private:
     BuiltinOptions m_opt;
     QNetworkAccessManager* m_net = nullptr;
     QTimer m_saveTimer;                         // saves changed torrents now and then, in case the PC goes off
+    QTimer m_netTimer;                          // looks at the VPN every few seconds
+    bool m_waiting = false;
+    QString m_vpnName, m_external;
+    QStringList m_bound;
 };

@@ -119,6 +119,7 @@ private:
     QComboBox* m_engineCombo = nullptr;
     QWidget* m_qbtBox = nullptr;            // the Web UI's fields
     QWidget* m_ltBox = nullptr;             // the built-in engine's fields
+    QComboBox* m_connection = nullptr;      // any connection, or only through the VPN
     QSpinBox* m_port = nullptr;
     QSpinBox* m_downLimit = nullptr;
     QSpinBox* m_upLimit = nullptr;

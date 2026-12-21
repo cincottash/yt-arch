@@ -187,6 +187,14 @@ TorrentsPage::TorrentsPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     m_engine = m_s.torrentEngine == QLatin1String("builtin") ? static_cast<TorrentEngine*>(m_lt) : m_qbt;
     for (TorrentEngine* e : {static_cast<TorrentEngine*>(m_qbt), static_cast<TorrentEngine*>(m_lt)})
         connect(e, &TorrentEngine::message, this, [this](const QString& t) { log(t); });
+    connect(m_lt, &BuiltinTorrents::networkChanged, this, [this] {
+        if (m_engine != m_lt || !m_connected) return;
+        QString line = m_lt->statusLine();
+        if (!m_lt->externalAddress().isEmpty() && !m_lt->waitingForVpn())
+            line += QStringLiteral(" Peers see %1.").arg(m_lt->externalAddress());
+        m_status->setText(line);
+        emit statusChanged();
+    });
     m_cards = new Cards(s, key(), this);
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(400);
@@ -284,6 +292,18 @@ QWidget* TorrentsPage::buildLeft()
     };
     m_downLimit = limitBox(m_s.torrentDownKiB);
     m_upLimit = limitBox(m_s.torrentUpKiB);
+    m_connection = new QComboBox;
+    m_connection->addItem(QStringLiteral("Any Connection"), false);
+    m_connection->addItem(QStringLiteral("Only Through the VPN"), true);
+    m_connection->setCurrentIndex(m_s.torrentVpnOnly ? 1 : 0);
+    m_connection->setToolTip(QStringLiteral("Only Through the VPN: torrents use only the VPN's connection (ExpressVPN, WireGuard, OpenVPN...).\n"
+                                            "While the VPN is off they wait, and nothing is sent. Any Connection: with or without a VPN."));
+    connect(m_connection, &QComboBox::activated, this, [this] {
+        m_s.torrentVpnOnly = m_connection->currentData().toBool();
+        applyBuiltinOptions();
+        log(m_s.torrentVpnOnly ? QStringLiteral("Torrents: only through the VPN.") : QStringLiteral("Torrents: any connection, with or without the VPN."));
+    });
+    ltForm->addRow(QStringLiteral("Connection"), m_connection);
     ltForm->addRow(QStringLiteral("Port"), m_port);
     ltForm->addRow(QStringLiteral("Download Limit"), m_downLimit);
     ltForm->addRow(QStringLiteral("Upload Limit"), m_upLimit);
@@ -565,6 +585,7 @@ void TorrentsPage::applyBuiltinOptions()
     o.port = m_s.torrentPort;
     o.downKiB = m_s.torrentDownKiB;
     o.upKiB = m_s.torrentUpKiB;
+    o.vpnOnly = m_s.torrentVpnOnly;
     o.loopbackOnly = m_loopbackOnly;
     m_lt->setOptions(o);
 }
@@ -608,8 +629,7 @@ void TorrentsPage::connectEngine()
         }
         m_connected = true;
         if (engine == m_lt) {
-            const int port = m_lt->listenPort();
-            m_status->setText(port > 0 ? QStringLiteral("Running, on port %1.").arg(port) : QStringLiteral("Running."));
+            m_status->setText(m_lt->statusLine());
             log(QStringLiteral("The built-in engine started (libtorrent %1).").arg(BuiltinTorrents::libraryVersion()));
         } else {
             m_status->setText(QStringLiteral("Connected to %1.").arg(m_qbt->name()));
@@ -806,10 +826,16 @@ QString TorrentsPage::statusText() const
     const bool builtin = m_engine == m_lt;
     if (m_connecting) return builtin ? QStringLiteral("● Starting") : QStringLiteral("● Connecting");
     if (!m_connected) return builtin ? QStringLiteral("● Engine Stopped") : QStringLiteral("● Not Connected");
-    return builtin ? QStringLiteral("● Built-In Engine") : QStringLiteral("● %1").arg(m_qbt->name());
+    if (builtin && m_lt->waitingForVpn()) return QStringLiteral("● Waiting for the VPN");
+    if (builtin) return m_s.torrentVpnOnly ? QStringLiteral("● Built-In Engine, Through the VPN") : QStringLiteral("● Built-In Engine");
+    return QStringLiteral("● %1").arg(m_qbt->name());
 }
 
-QString TorrentsPage::statusTone() const { return m_connected ? QStringLiteral("ok") : QStringLiteral("idle"); }
+QString TorrentsPage::statusTone() const
+{
+    if (m_connected && m_engine == m_lt && m_lt->waitingForVpn()) return QStringLiteral("warn");
+    return m_connected ? QStringLiteral("ok") : QStringLiteral("idle");
+}
 
 void TorrentsPage::applyLook()
 {
