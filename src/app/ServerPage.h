@@ -4,6 +4,7 @@
 
 #include "Page.h"
 #include "Settings.h"
+#include "core/FolderHistory.h"
 #include "core/Ssh.h"
 
 #include <QAbstractTableModel>
@@ -27,10 +28,17 @@ class RemoteModel : public QAbstractTableModel {
     Q_OBJECT
 public:
     enum Column { Name, Size, Modified, Kind, ColumnCount };
-    enum Role { SortRole = Qt::UserRole + 1, IsDirRole };
+    enum Role { SortRole = Qt::UserRole + 1, IsDirRole, IsParentRole };
     using QAbstractTableModel::QAbstractTableModel;
-    void setEntries(const QList<core::RemoteEntry>& e);
-    const core::RemoteEntry* at(int row) const { return row >= 0 && row < m_entries.size() ? &m_entries.at(row) : nullptr; }
+    // parentRow: a ".." row first, the folder above (not in the root folder).
+    void setEntries(const QList<core::RemoteEntry>& e, bool parentRow = false);
+    bool isParent(int row) const { return m_parentRow && row == 0; }
+    // The entry of a row; nullptr for the ".." row, so it's never renamed, deleted or downloaded.
+    const core::RemoteEntry* at(int row) const
+    {
+        const int i = row - (m_parentRow ? 1 : 0);
+        return i >= 0 && i < m_entries.size() ? &m_entries.at(i) : nullptr;
+    }
     int rowCount(const QModelIndex& parent = {}) const override;
     int columnCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
@@ -38,9 +46,10 @@ public:
 
 private:
     QList<core::RemoteEntry> m_entries;
+    bool m_parentRow = false;
 };
 
-class RemoteSort : public QSortFilterProxyModel {   // folders first, like File Explorer
+class RemoteSort : public QSortFilterProxyModel {   // ".." first, then folders, like File Explorer
 public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
 
@@ -70,14 +79,23 @@ public:
     void log(const QString& text, bool detailed = false) override;
 
     const core::SshProfile* currentProfile() const;
-    void openFolder(const QString& path);
+    // How a folder is opened: Go (a new place: Back can return), Back or Forward (along the history), Refresh.
+    enum class Nav { Go, Back, Forward };
+    void openFolder(const QString& path, Nav nav = Nav::Go);
     QString folder() const { return m_path; }
     bool isConnected() const;
+    void back();                                              // the folder before (M4, Alt+Left)
+    void forward();                                           // the one after, after Back (M5, Alt+Right)
+    bool canGoBack() const { return m_history.canGoBack(); }
+    bool canGoForward() const { return m_history.canGoForward(); }
 
 signals:
     void serversChanged();                                    // added, changed or removed (Transfer and Console list them)
     void openConsole(const core::SshProfile& p, const QString& folder);
     void listed();                                            // a folder's listing arrived (tests)
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* e) override;   // the mouse's back and forward buttons, anywhere on the page
 
 private:
     QWidget* buildLeft();
@@ -109,6 +127,7 @@ private:
     SshConnection* m_conn = nullptr;
     QMenu* m_menu = nullptr;
     QString m_path;
+    core::FolderHistory m_history;                            // the folders before and after this one
     bool m_connecting = false;
     bool m_transferring = false;
 
@@ -125,7 +144,6 @@ private:
     QLabel* m_summary = nullptr;
     QLabel* m_emptyText = nullptr;
     QPlainTextEdit* m_log = nullptr;
-    QPushButton* m_upBtn = nullptr;
     QPushButton* m_homeBtn = nullptr;                         // Media Folder
     QPushButton* m_refreshBtn = nullptr;
     QPushButton* m_newFolderBtn = nullptr;

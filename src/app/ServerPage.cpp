@@ -19,6 +19,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -62,18 +63,36 @@ protected:
 
 // ---------------------------------------------------------------------------------------------------------------
 
-void RemoteModel::setEntries(const QList<RemoteEntry>& e)
+void RemoteModel::setEntries(const QList<RemoteEntry>& e, bool parentRow)
 {
     beginResetModel();
     m_entries = e;
+    m_parentRow = parentRow;
     endResetModel();
 }
 
-int RemoteModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : int(m_entries.size()); }
+int RemoteModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : int(m_entries.size()) + (m_parentRow ? 1 : 0); }
 int RemoteModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : ColumnCount; }
 
 QVariant RemoteModel::data(const QModelIndex& index, int role) const
 {
+    if (isParent(index.row())) {   // ".."
+        switch (role) {
+        case Qt::DisplayRole:
+            if (index.column() == Name) return QStringLiteral("..");
+            if (index.column() == Kind) return QStringLiteral("Folder Above");
+            return QString();
+        case Qt::DecorationRole:
+            if (index.column() == Name) return QApplication::style()->standardIcon(QStyle::SP_FileDialogToParent);
+            break;
+        case Qt::ToolTipRole: return QStringLiteral("The folder above (double-click, Enter or Backspace).");
+        case Qt::TextAlignmentRole: return int(Qt::AlignLeft | Qt::AlignVCenter);
+        case SortRole: return QString();
+        case IsDirRole: return true;
+        case IsParentRole: return true;
+        }
+        return {};
+    }
     const RemoteEntry* e = at(index.row());
     if (!e) return {};
     switch (role) {
@@ -104,6 +123,7 @@ QVariant RemoteModel::data(const QModelIndex& index, int role) const
         }
         break;
     case IsDirRole: return e->isDir;
+    case IsParentRole: return false;
     }
     return {};
 }
@@ -127,6 +147,9 @@ QVariant RemoteModel::headerData(int section, Qt::Orientation o, int role) const
 
 bool RemoteSort::lessThan(const QModelIndex& a, const QModelIndex& b) const
 {
+    // ".." stays first whichever way the list is sorted (a descending sort turns the answer round).
+    const bool pa = a.data(RemoteModel::IsParentRole).toBool(), pb = b.data(RemoteModel::IsParentRole).toBool();
+    if (pa != pb) return sortOrder() == Qt::AscendingOrder ? pa : pb;
     const bool da = a.data(RemoteModel::IsDirRole).toBool(), db = b.data(RemoteModel::IsDirRole).toBool();
     if (da != db) return sortOrder() == Qt::AscendingOrder ? da : db;   // folders stay on top either way
     return QSortFilterProxyModel::lessThan(a, b);
@@ -136,6 +159,7 @@ bool RemoteSort::lessThan(const QModelIndex& a, const QModelIndex& b) const
 
 ServerPage::ServerPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
 {
+    qApp->installEventFilter(this);   // the mouse's back and forward buttons (eventFilter)
     m_conn = new SshConnection(this);
     m_cards = new Cards(s, key(), this);
     m_saveTimer.setSingleShot(true);
@@ -235,19 +259,17 @@ QWidget* ServerPage::buildRight()
     QVBoxLayout* b = nullptr;
     lay->addWidget(m_cards->make(kFiles, &b), 4);
     auto* bar = new QHBoxLayout;
-    m_upBtn = new QPushButton(QStringLiteral("Up"));
-    m_upBtn->setToolTip(QStringLiteral("The folder above (Backspace)."));
+    // No Up button: the list's first row, "..", is the folder above (and Backspace); the mouse's back and forward
+    // buttons (and Alt+Left, Alt+Right) go along the folders opened.
     auto* home = new QPushButton(QStringLiteral("Media Folder"));
     m_homeBtn = home;   // greyed out, saying why, when there's no media folder to open (updateButtons)
     m_pathEdit = new QLineEdit;
     m_pathEdit->setPlaceholderText(QStringLiteral("Folder on the Server"));
     m_refreshBtn = new QPushButton(QStringLiteral("Refresh"));
-    bar->addWidget(m_upBtn);
     bar->addWidget(home);
     bar->addWidget(m_pathEdit, 1);
     bar->addWidget(m_refreshBtn);
     b->addLayout(bar);
-    connect(m_upBtn, &QPushButton::clicked, this, &ServerPage::up);
     connect(home, &QPushButton::clicked, this, [this] {
         const core::SshProfile* p = currentProfile();
         if (p && !p->mediaFolder.isEmpty()) openFolder(p->mediaFolder);
@@ -282,6 +304,13 @@ QWidget* ServerPage::buildRight()
     m_summary->setObjectName(QStringLiteral("muted"));
     b->addWidget(m_summary);
     auto open = [this] {
+        // The ".." row is never part of the selection's entries: opening it is going up.
+        const QModelIndex cur = m_table->currentIndex();
+        if (cur.isValid() && m_model->isParent(m_sort->mapToSource(cur).row()) &&
+            m_table->selectionModel()->isRowSelected(cur.row(), {}) && selectedEntries().isEmpty()) {
+            up();
+            return;
+        }
         const QList<RemoteEntry> sel = selectedEntries();
         if (sel.size() == 1 && sel.first().isDir) openFolder(core::joinRemote(m_path, sel.first().name));
     };
@@ -289,7 +318,10 @@ QWidget* ServerPage::buildRight()
     table->onUp = [this] { up(); };
     table->onRename = [this] { renameSelected(); };
     table->onDelete = [this] { deleteSelected(); };
-    connect(m_table, &QAbstractItemView::doubleClicked, this, [open] { open(); });
+    connect(m_table, &QAbstractItemView::doubleClicked, this, [this, open](const QModelIndex& i) {
+        if (m_model->isParent(m_sort->mapToSource(i).row())) up();
+        else open();
+    });
     connect(m_table, &QWidget::customContextMenuRequested, this, &ServerPage::rowMenu);
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, &ServerPage::updateButtons);
 
@@ -348,11 +380,19 @@ void ServerPage::buildMenu()
     m_menu->addAction(QStringLiteral("&Upload Files…"), this, &ServerPage::uploadFiles);
     m_menu->addAction(QStringLiteral("D&ownload…"), this, &ServerPage::downloadSelected);
     m_menu->addSeparator();
+    // Along the folders opened, as File Explorer: the mouse's back and forward buttons do the same.
+    QAction* backAct = m_menu->addAction(QStringLiteral("&Back"), this, &ServerPage::back);
+    backAct->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
+    QAction* forwardAct = m_menu->addAction(QStringLiteral("&Forward"), this, &ServerPage::forward);
+    forwardAct->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
+    QAction* upAct = m_menu->addAction(QStringLiteral("Folder &Above"), this, &ServerPage::up);
+    upAct->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Up));
+    m_menu->addSeparator();
     m_menu->addAction(QStringLiteral("Open &Console Here"), this, [this] {
         if (const core::SshProfile* p = currentProfile()) emit openConsole(*p, m_path);
     });
     // Greyed-out commands say why (hovered); they work again when the menu closes.
-    connect(m_menu, &QMenu::aboutToShow, this, [this] {
+    connect(m_menu, &QMenu::aboutToShow, this, [this, backAct, forwardAct, upAct] {
         const QList<QAction*> a = m_menu->actions();
         const bool open = m_conn->isOpen();
         const QString notOpen = currentProfile() ? QStringLiteral("Connect to the server first.") : QStringLiteral("Add a server first.");
@@ -368,6 +408,11 @@ void ServerPage::buildMenu()
                 why = QStringLiteral("Choose files in the list first.");
             }
             menus::setAvailable(a.at(i), on, why);
+        }
+        if (open && !m_transferring) {
+            menus::setAvailable(backAct, canGoBack(), QStringLiteral("No folder before this one yet."));
+            menus::setAvailable(forwardAct, canGoForward(), QStringLiteral("Nothing to go forward to: go Back first."));
+            menus::setAvailable(upAct, !m_path.isEmpty() && m_path != QLatin1String("/"), QStringLiteral("This is the top folder (/)."));
         }
     });
 }
@@ -542,6 +587,7 @@ void ServerPage::connectCurrent()
 void ServerPage::disconnect()
 {
     m_conn->close();
+    m_history.clear();   // the history belongs to this connection
     m_model->setEntries({});
     m_status->setText(QStringLiteral("Not connected."));
     log(QStringLiteral("Disconnected."));
@@ -591,7 +637,7 @@ void ServerPage::refreshStatus()
 // ---------------------------------------------------------------------------------------------------------------
 // Files
 
-void ServerPage::openFolder(const QString& path)
+void ServerPage::openFolder(const QString& path, Nav nav)
 {
     if (!m_conn->isOpen() || path.isEmpty()) return;
     m_emptyText->setText(QStringLiteral("Reading the Folder…"));
@@ -607,17 +653,21 @@ void ServerPage::openFolder(const QString& path)
         if (l.path.isEmpty()) return l;
         l.ok = s.list(l.path, &l.entries, &l.error);
         return l;
-    }, [this, path](const Listing& l) {
+    }, [this, path, nav](const Listing& l) {
         if (!l.ok) {
             log(QStringLiteral("Can't open %1: %2").arg(path, l.error));
             m_emptyText->setVisible(m_model->rowCount() == 0);
             return;
         }
+        // The history moves only when the folder changes (Refresh, or a path typed that's this one, leaves it).
+        m_history.arrived(m_path, l.path, nav == Nav::Back ? core::FolderHistory::Step::Back
+                                          : nav == Nav::Forward ? core::FolderHistory::Step::Forward
+                                                                : core::FolderHistory::Step::Go);
         m_path = l.path;
         m_s.serverPath = m_path;
         saveSettingsSoon();
         m_pathEdit->setText(m_path);
-        m_model->setEntries(l.entries);
+        m_model->setEntries(l.entries, m_path != QLatin1String("/"));
         qint64 bytes = 0;
         int folders = 0;
         for (const RemoteEntry& e : l.entries) {
@@ -639,6 +689,34 @@ void ServerPage::openFolder(const QString& path)
 void ServerPage::up()
 {
     if (!m_path.isEmpty() && m_path != QLatin1String("/")) openFolder(core::parentRemote(m_path));
+}
+
+void ServerPage::back()
+{
+    if (m_history.canGoBack() && m_conn->isOpen() && !m_transferring) openFolder(m_history.backTarget(), Nav::Back);
+}
+
+void ServerPage::forward()
+{
+    if (m_history.canGoForward() && m_conn->isOpen() && !m_transferring) openFolder(m_history.forwardTarget(), Nav::Forward);
+}
+
+bool ServerPage::eventFilter(QObject* watched, QEvent* e)
+{
+    // The mouse's back and forward buttons (M4, M5) anywhere on this page, as in File Explorer: over the list, the
+    // path, the buttons or the cards alike. Seen for the whole app, so only clicks inside this page count.
+    if (e->type() == QEvent::MouseButtonPress && isVisible()) {
+        const auto* me = static_cast<QMouseEvent*>(e);
+        if (me->button() == Qt::BackButton || me->button() == Qt::ForwardButton) {
+            auto* w = qobject_cast<QWidget*>(watched);
+            if (w && (w == this || isAncestorOf(w))) {
+                if (me->button() == Qt::BackButton) back();
+                else forward();
+                return true;
+            }
+        }
+    }
+    return Page::eventFilter(watched, e);
 }
 
 QList<RemoteEntry> ServerPage::selectedEntries() const
@@ -857,7 +935,7 @@ void ServerPage::updateButtons()
     m_connectBtn->style()->polish(m_connectBtn);
     m_editBtn->setEnabled(have && !m_connecting);
     m_removeBtn->setEnabled(have && !m_connecting);
-    for (QWidget* w : {static_cast<QWidget*>(m_upBtn), static_cast<QWidget*>(m_refreshBtn), static_cast<QWidget*>(m_pathEdit),
+    for (QWidget* w : {static_cast<QWidget*>(m_refreshBtn), static_cast<QWidget*>(m_pathEdit),
                        static_cast<QWidget*>(m_newFolderBtn), static_cast<QWidget*>(m_uploadBtn)})
         w->setEnabled(open && !m_transferring);
     m_downloadBtn->setEnabled(open && !m_transferring && !selectedEntries().isEmpty());
