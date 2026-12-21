@@ -6,6 +6,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 
+#include <algorithm>
+
 namespace {
 
 // One table drives load and save, so the two never disagree. Unknown keys in the file are ignored and missing
@@ -18,6 +20,8 @@ void fields(Settings& s, F&& f)
     f("left_cards", s.leftCards);
     f("right_cards", s.rightCards);
     f("lock_cards", s.lockCards);
+    f("locked_cards", s.lockedCards);
+    f("panel_widths", s.panelWidths);
     f("staging_left_cards", s.stagingLeftCards);
     f("staging_right_cards", s.stagingRightCards);
     f("page", s.page);
@@ -173,6 +177,8 @@ void Settings::resetView()
     torrentsLeftCards = torrentsRightCards = networkLeftCards = networkRightCards = QStringList();
     torrentsTableState.clear();
     lockCards = d.lockCards;
+    lockedCards = d.lockedCards;
+    panelWidths = d.panelWidths;
     detailedLog = d.detailedLog;
     alwaysOnTop = d.alwaysOnTop;
     showThumbnails = d.showThumbnails;
@@ -182,6 +188,37 @@ void Settings::resetView()
     showKinds = d.showKinds;
     uploadedRange = d.uploadedRange;
     tableState.clear();
+}
+
+int Settings::panelWidth(const QString& key, int usual) const
+{
+    const QString prefix = key + QLatin1Char('=');
+    for (const QString& e : panelWidths)
+        if (e.startsWith(prefix)) {
+            bool ok = false;
+            const int px = e.mid(prefix.size()).toInt(&ok);
+            return ok && px > 0 ? px : usual;
+        }
+    return usual;
+}
+
+void Settings::setPanelWidth(const QString& key, int px)
+{
+    const QString prefix = key + QLatin1Char('=');
+    panelWidths.erase(std::remove_if(panelWidths.begin(), panelWidths.end(), [&](const QString& e) { return e.startsWith(prefix); }),
+                      panelWidths.end());
+    if (px > 0) panelWidths << prefix + QString::number(px);
+}
+
+QStringList* Settings::cardOrder(const QString& page, bool left)
+{
+    if (page == QLatin1String("youtube")) return left ? &leftCards : &rightCards;
+    if (page == QLatin1String("staging")) return left ? &stagingLeftCards : &stagingRightCards;
+    if (page == QLatin1String("torrents")) return left ? &torrentsLeftCards : &torrentsRightCards;
+    if (page == QLatin1String("transfer")) return left ? &transferLeftCards : &transferRightCards;
+    if (page == QLatin1String("server")) return left ? &serverLeftCards : &serverRightCards;
+    if (page == QLatin1String("network")) return left ? &networkLeftCards : &networkRightCards;
+    return nullptr;
 }
 
 void Settings::resetOptions()

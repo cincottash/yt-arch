@@ -1,7 +1,7 @@
 #include "StagingPage.h"
 
 #include "AppData.h"
-#include "CardMover.h"
+#include "Cards.h"
 #include "FileDialogs.h"
 #include "Themes.h"
 #include "core/Format.h"
@@ -319,6 +319,9 @@ StagingPage::StagingPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(400);
     connect(&m_saveTimer, &QTimer::timeout, this, [this] { m_s.save(appdata::settingsFile()); });
+    m_cards = new Cards(s, key(), this);
+    connect(m_cards, &Cards::changed, this, &StagingPage::saveSettingsSoon);
+    connect(m_cards, &Cards::toggled, this, [this](const QString& t, bool open) { if (t == kActivity) emit activityToggled(open); });
     loadMemory();
 
     auto* v = new QVBoxLayout(this);
@@ -334,27 +337,8 @@ StagingPage::StagingPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     v->addWidget(buildBottom());
     buildMenu();
 
-    m_mover = new CardMover(this);
-    m_mover->addColumn(QStringLiteral("left"), m_leftCol, m_leftScroll->widget(), m_leftScroll);
-    m_mover->addColumn(QStringLiteral("right"), m_rightCol, m_rightWidget, m_rightWidget);
-    for (const QString& t : {kFolder, kNaming, kImdb}) m_mover->addCard(QStringLiteral("left"), m_cards[t].frame, t, m_cards[t].head);
-    for (const QString& t : {kFiles, kActivity}) m_mover->addCard(QStringLiteral("right"), m_cards[t].frame, t, m_cards[t].head);
-    m_mover->applyOrder(QStringLiteral("left"), m_s.stagingLeftCards);
-    m_mover->applyOrder(QStringLiteral("right"), m_s.stagingRightCards);
-    m_mover->setLocked(m_s.lockCards);
-    connect(m_mover, &CardMover::moved, this, [this](const QString& column) {
-        if (column == QLatin1String("left")) m_s.stagingLeftCards = m_mover->order(column);
-        else m_s.stagingRightCards = m_mover->order(column);
-        updateStretch();
-        saveSettingsSoon();
-    });
-    connect(m_mover, &CardMover::clicked, this, [this](const QString& title) {
-        const Card& c = m_cards[title];
-        setCardOpen(title, !c.body->isVisibleTo(c.frame));
-    });
-    for (const QString& t : {kFolder, kNaming, kImdb, kFiles, kActivity})
-        if (m_s.foldedCards.contains(fk(t))) setCardOpen(t, false, false);
-    updateStretch();
+    m_cards->setup(m_leftCol, m_leftScroll->widget(), m_leftScroll, {kFolder, kNaming, kImdb}, &m_s.stagingLeftCards,
+                   m_rightCol, m_rightWidget, {kFiles, kActivity}, &m_s.stagingRightCards, {kFiles, kActivity});
     applyLook();
     updateImdbCard();
     updateButtons();
@@ -366,63 +350,11 @@ StagingPage::~StagingPage()
     if (m_stop) *m_stop = true;
 }
 
-QFrame* StagingPage::makeCard(const QString& title, QVBoxLayout** body)
-{
-    auto* frame = new QFrame;
-    frame->setObjectName(QStringLiteral("card"));
-    auto* lay = new QVBoxLayout(frame);
-    lay->setContentsMargins(14, 10, 14, 12);
-    lay->setSpacing(8);
-    auto* headRow = new QWidget;
-    auto* head = new QHBoxLayout(headRow);
-    head->setContentsMargins(0, 0, 0, 0);
-    auto* t = new QLabel(title);
-    t->setObjectName(QStringLiteral("cardTitle"));
-    head->addWidget(t, 1);
-    auto* toggle = new QToolButton;
-    toggle->setObjectName(QStringLiteral("link"));
-    toggle->setText(QStringLiteral("Hide ▾"));
-    toggle->setCursor(Qt::PointingHandCursor);
-    head->addWidget(toggle);
-    lay->addWidget(headRow);
-    auto* b = new QWidget;
-    auto* bl = new QVBoxLayout(b);
-    bl->setContentsMargins(0, 0, 0, 0);
-    bl->setSpacing(8);
-    lay->addWidget(b, 1);
-    *body = bl;
-    m_cards.insert(title, {frame, b, toggle, headRow});
-    connect(toggle, &QToolButton::clicked, this, [this, title] {
-        const Card& c = m_cards[title];
-        setCardOpen(title, !c.body->isVisibleTo(c.frame));
-    });
-    return frame;
-}
+// The cards are the window's shared ones (Cards): a padlock and Hide/Show in the title row, dragged in their column
+// or into the other one, the left column's width dragged at its edge.
+QFrame* StagingPage::makeCard(const QString& title, QVBoxLayout** body) { return m_cards->make(title, body); }
 
-void StagingPage::setCardOpen(const QString& name, bool open, bool save)
-{
-    if (!m_cards.contains(name)) return;
-    const Card& c = m_cards[name];
-    c.body->setVisible(open);
-    c.toggle->setText(open ? QStringLiteral("Hide ▾") : QStringLiteral("Show ▴"));
-    c.frame->setSizePolicy(QSizePolicy::Preferred, open ? QSizePolicy::Preferred : QSizePolicy::Maximum);
-    m_s.foldedCards.removeAll(fk(name));
-    if (!open) m_s.foldedCards << fk(name);
-    if (name == kActivity) emit activityToggled(open);
-    updateStretch();
-    if (save) saveSettingsSoon();
-}
-
-void StagingPage::updateStretch()
-{
-    if (!m_rightCol) return;
-    const bool files = !m_s.foldedCards.contains(fk(kFiles));
-    const bool activity = !m_s.foldedCards.contains(fk(kActivity));
-    m_rightCol->setStretchFactor(m_cards[kFiles].frame, files ? 4 : 0);
-    m_rightCol->setStretchFactor(m_cards[kActivity].frame, activity ? 1 : 0);
-    m_rightCol->setStretch(m_rightCol->count() - 1, (files || activity) ? 0 : 1);
-    m_leftCol->setStretch(m_leftCol->count() - 1, 1);
-}
+void StagingPage::setCardOpen(const QString& name, bool open, bool save) { m_cards->setOpen(name, open, save); }
 
 QWidget* StagingPage::buildLeft()
 {
@@ -1320,16 +1252,13 @@ void StagingPage::applyLook()
                        QColor(t.c(QStringLiteral("warn"))));
 }
 
-void StagingPage::setCardsLocked(bool locked) { m_mover->setLocked(locked); }
+void StagingPage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }
 void StagingPage::setActivityShown(bool shown) { setCardOpen(kActivity, shown); }
-bool StagingPage::activityShown() const { return !m_s.foldedCards.contains(fk(kActivity)); }
+bool StagingPage::activityShown() const { return m_cards->isOpen(kActivity); }
 
 void StagingPage::resetView()
 {
-    for (const QString& t : m_cards.keys()) setCardOpen(t, true, false);
-    m_mover->applyOrder(QStringLiteral("left"), {});
-    m_mover->applyOrder(QStringLiteral("right"), {});
-    updateStretch();
+    m_cards->resetView();   // folds, locks, columns, the left column's width
     m_showCombo->setCurrentIndex(0);
     QHeaderView* hh = m_table->horizontalHeader();
     hh->resizeSection(StagingModel::File, 250);

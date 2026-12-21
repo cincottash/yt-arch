@@ -31,7 +31,7 @@ class QScrollArea;
 class QTableView;
 class QToolButton;
 class QVBoxLayout;
-class CardMover;
+class Cards;
 
 struct StagingRow {
     enum Source { NoMatch, FromImdb, FromName, ByHand };
@@ -134,16 +134,8 @@ protected:
 private:
     void fitNewName();
     bool m_fitting = false;
-    struct Card {
-        QFrame* frame = nullptr;
-        QWidget* body = nullptr;
-        QToolButton* toggle = nullptr;
-        QWidget* head = nullptr;
-    };
-    static QString fk(const QString& title) { return QStringLiteral("staging/") + title; }
     QFrame* makeCard(const QString& title, QVBoxLayout** body);
     void setCardOpen(const QString& name, bool open, bool save = true);
-    void updateStretch();
     QWidget* buildLeft();
     QWidget* buildRight();
     QWidget* buildBottom();
@@ -193,8 +185,7 @@ private:
     QLabel* m_note = nullptr;
     QProgressBar* m_progress = nullptr;
 
-    QHash<QString, Card> m_cards;
-    CardMover* m_mover = nullptr;
+    Cards* m_cards = nullptr;
     QTimer m_saveTimer;
 
     // What's remembered between runs (staging.json in the app data folder)

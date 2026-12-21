@@ -19,7 +19,9 @@ struct Settings {
     QStringList rightCards;
     QStringList stagingLeftCards;        // Staging page
     QStringList stagingRightCards;
-    bool lockCards = false;
+    bool lockCards = false;              // View > Lock Cards (and the box in the header): no card can be dragged
+    QStringList lockedCards;             // cards locked one by one (their padlock), as page/TITLE
+    QStringList panelWidths;             // dragged widths, as key=px: a page's left column (its key), "sidebar"
     QString page = QStringLiteral("youtube");   // the page shown
     bool detailedLog = false;
     bool alwaysOnTop = false;
@@ -99,6 +101,12 @@ struct Settings {
     // YouTube sign-in and tools (Settings window)
     QString cookiesBrowser = QStringLiteral("none");   // none, firefox, chrome, edge, brave, vivaldi, opera
     bool autoUpdateTools = true;
+
+    // A panel's dragged width (panelWidths), or `usual` when it was never dragged; px <= 0 forgets it.
+    int panelWidth(const QString& key, int usual) const;
+    void setPanelWidth(const QString& key, int px);
+    // The saved order of a page's left or right column of cards (nullptr: a page without one).
+    QStringList* cardOrder(const QString& page, bool left);
 
     bool load(const QString& path);
     bool save(const QString& path) const;
