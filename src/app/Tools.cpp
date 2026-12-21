@@ -45,8 +45,9 @@ QString Tools::inFolder(const QString& tool) const
 core::ToolPaths Tools::paths() const
 {
     core::ToolPaths p;
-    // The app's own copies first; then the system's (a Linux desktop often has ffmpeg and yt-dlp installed).
-    p.ytdlp = QFileInfo::exists(inFolder(kYtDlp)) ? inFolder(kYtDlp) : QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
+    // yt-dlp: always the app's own copy, which it keeps up to date. A system-wide yt-dlp is often months old (this
+    // PC's was from January 2025), and YouTube breaks old ones. ffmpeg and Deno: the app's own, else the system's.
+    if (QFileInfo::exists(inFolder(kYtDlp))) p.ytdlp = inFolder(kYtDlp);
     if (QFileInfo::exists(inFolder(kFfmpeg))) p.ffmpegDir = QFileInfo(inFolder(kFfmpeg)).absolutePath();
     else if (const QString f = QStandardPaths::findExecutable(QStringLiteral("ffmpeg")); !f.isEmpty()) p.ffmpegDir = QFileInfo(f).absolutePath();
     if (QFileInfo::exists(inFolder(kDeno))) p.denoDir = QFileInfo(inFolder(kDeno)).absolutePath();

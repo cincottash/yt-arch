@@ -259,11 +259,18 @@ QStringList YtDlpEngine::downloadArgs(const Job& job, const EngineOptions& o, co
           << QStringLiteral("-o") << QStringLiteral("thumbnail:") + thumb;
     if (o.embedChapters) a << QStringLiteral("--embed-chapters");
     if (c.subtitles != QLatin1String("none") && !c.subtitles.isEmpty()) {
-        const QString langs = c.subtitles == QLatin1String("all") ? QStringLiteral("all,-live_chat")
-                                                                  : QStringLiteral("%1.*,%1").arg(c.subtitles);
-        a << QStringLiteral("--write-subs") << QStringLiteral("--write-auto-subs") << QStringLiteral("--sub-langs") << langs
-          << QStringLiteral("--convert-subs") << QStringLiteral("srt");
+        // Exact languages only: a pattern like "en.*" also matches YouTube's machine translations into dozens of
+        // languages ("en-de"...), and fetching them all made YouTube answer 429 Too Many Requests (2026-12-20).
+        if (c.subtitles == QLatin1String("all")) {   // the channel's own subtitles in every language, no translations
+            a << QStringLiteral("--write-subs") << QStringLiteral("--sub-langs") << QStringLiteral("all,-live_chat");
+        } else {
+            a << QStringLiteral("--write-subs") << QStringLiteral("--write-auto-subs") << QStringLiteral("--sub-langs")
+              << QStringLiteral("%1,%1-orig").arg(c.subtitles);
+        }
+        a << QStringLiteral("--convert-subs") << QStringLiteral("srt") << QStringLiteral("--sleep-subtitles") << QStringLiteral("1");
         if (o.embedSubtitles) a << QStringLiteral("--embed-subs");
+        // A subtitle that can't be fetched mustn't fail the whole video: carry on, and judge by the video file.
+        a << QStringLiteral("--ignore-errors");
     }
     if (c.sponsors == QLatin1String("chapters")) a << QStringLiteral("--sponsorblock-mark") << QStringLiteral("all");
     else if (c.sponsors == QLatin1String("cut")) a << QStringLiteral("--sponsorblock-remove") << QStringLiteral("sponsor");
@@ -383,7 +390,13 @@ void YtDlpEngine::onDone(Run* r, int exitCode)
     Outcome o;
     if (!cancelled) {
         const QString info = QDir(m_work).filePath(id + QStringLiteral(".info.json"));
-        if (exitCode == 0 && !r->file.isEmpty() && QFileInfo::exists(r->file)) {
+        // The video file is what counts: with --ignore-errors a missing subtitle ends yt-dlp with exit code 1 even
+        // though the video arrived.
+        if (!r->file.isEmpty() && QFileInfo::exists(r->file)) {
+            if (exitCode != 0) {
+                const QString err = lastError(r->errors);
+                emit detail(QStringLiteral("“%1” arrived, but not everything with it: %2").arg(r->job.title, err));
+            }
             o.code = Outcome::Ok;
             o.file = QDir::fromNativeSeparators(r->file);
             o.bytes = QFileInfo(r->file).size();
@@ -398,6 +411,8 @@ void YtDlpEngine::onDone(Run* r, int exitCode)
             }
         } else {
             const QString err = lastError(r->errors);
+            for (const QString& l : std::as_const(r->errors))
+                if (l.contains(QLatin1String("ERROR")) || l.contains(QLatin1String("WARNING"))) emit detail(QStringLiteral("yt-dlp: ") + l.trimmed());
             o.code = classify(err.isEmpty() ? QStringLiteral("yt-dlp stopped (exit code %1).").arg(exitCode) : err, &o.error);
             if (err.contains(QLatin1String("not a bot"), Qt::CaseInsensitive) || err.contains(QLatin1String("429")))
                 emit notice(o.error);

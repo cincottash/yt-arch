@@ -51,7 +51,7 @@ QByteArray episodeXml(const QJsonObject& info, const QString& showName, const QS
         }
     }
     const int seconds = info.value(QLatin1String("duration")).toInt();
-    if (seconds > 0) x.writeTextElement(QStringLiteral("runtime"), QString::number((seconds + 30) / 60));
+    if (seconds > 0) x.writeTextElement(QStringLiteral("runtime"), QString::number(qMax(1, (seconds + 30) / 60)));
     x.writeStartElement(QStringLiteral("uniqueid"));
     x.writeAttribute(QStringLiteral("type"), QStringLiteral("youtube"));
     x.writeAttribute(QStringLiteral("default"), QStringLiteral("true"));
