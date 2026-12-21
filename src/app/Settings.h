@@ -12,9 +12,12 @@ struct Settings {
     // View options (View > Reset View Options)
     QString theme = QStringLiteral("dark");
     QStringList foldedCards;
-    QStringList leftCards;               // card order, top to bottom (empty: as built)
+    QStringList leftCards;               // YouTube page: card order, top to bottom (empty: as built)
     QStringList rightCards;
+    QStringList stagingLeftCards;        // Staging page
+    QStringList stagingRightCards;
     bool lockCards = false;
+    QString page = QStringLiteral("youtube");   // the page shown
     bool detailedLog = false;
     bool alwaysOnTop = false;
     bool showThumbnails = true;          // the hovered video's picture beside the list
@@ -50,6 +53,13 @@ struct Settings {
     // Jellyfin server (Settings window; the API key lives in the system's credential store)
     bool jellyfinRefresh = false;
     QString jellyfinUrl = QStringLiteral("http://localhost:8096");
+
+    // Staging (its own page)
+    QString stagingFolder;               // empty: qBittorrent's download folder
+    QString readyFolder;                 // empty: "Ready for Jellyfin" beside the staging folder
+    bool imdbInFolders = true;           // "[imdbid-tt...]" in folder names
+    bool stagingSubtitles = true;        // subtitles go along
+    QByteArray stagingTableState;
 
     // YouTube sign-in and tools (Settings window)
     QString cookiesBrowser = QStringLiteral("none");   // none, firefox, chrome, edge, brave, vivaldi, opera

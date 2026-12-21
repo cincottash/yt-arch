@@ -18,6 +18,14 @@ void fields(Settings& s, F&& f)
     f("left_cards", s.leftCards);
     f("right_cards", s.rightCards);
     f("lock_cards", s.lockCards);
+    f("staging_left_cards", s.stagingLeftCards);
+    f("staging_right_cards", s.stagingRightCards);
+    f("page", s.page);
+    f("staging_folder", s.stagingFolder);
+    f("ready_folder", s.readyFolder);
+    f("imdb_in_folders", s.imdbInFolders);
+    f("staging_subtitles", s.stagingSubtitles);
+    f("staging_table_state", s.stagingTableState);
     f("detailed_log", s.detailedLog);
     f("always_on_top", s.alwaysOnTop);
     f("show_thumbnails", s.showThumbnails);
@@ -120,6 +128,9 @@ void Settings::resetView()
     foldedCards = d.foldedCards;
     leftCards = d.leftCards;
     rightCards = d.rightCards;
+    stagingLeftCards = d.stagingLeftCards;
+    stagingRightCards = d.stagingRightCards;
+    stagingTableState.clear();
     lockCards = d.lockCards;
     detailedLog = d.detailedLog;
     alwaysOnTop = d.alwaysOnTop;

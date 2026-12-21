@@ -27,7 +27,8 @@ if(STATIC_BUILD AND MINGW)
     set(CMAKE_CXX_STANDARD_LIBRARIES "${CMAKE_CXX_STANDARD_LIBRARIES} -lbz2 -lbrotlidec -lbrotlicommon -lws2_32 -lcrypt32 -liphlpapi -lbcrypt")
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg Network)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg Network Sql)
+find_package(ZLIB REQUIRED)   # reading IMDb's .gz title files
 if(STATIC_BUILD AND MINGW AND TARGET harfbuzz::harfbuzz)
     # harfbuzz's CMake package always points at its DLL; use the static library instead.
     find_library(HARFBUZZ_STATIC NAMES libharfbuzz.a REQUIRED)
@@ -68,13 +69,14 @@ set_target_properties(app PROPERTIES OUTPUT_NAME ${APP_NAME})
 target_include_directories(app PRIVATE src)
 target_compile_definitions(app PRIVATE
     APP_NAME="${APP_NAME}" APP_ORG="${APP_ORG}" APP_VERSION="${APP_VERSION}")
-target_link_libraries(app PRIVATE Qt6::Widgets Qt6::Svg Qt6::Network)
+target_link_libraries(app PRIVATE Qt6::Widgets Qt6::Svg Qt6::Network Qt6::Sql ZLIB::ZLIB)
 
 if(STATIC_BUILD)
     # Only the image plugins the app uses: SVG for icons and style-sheet images, JPEG for video thumbnails.
     qt_import_plugins(app
         INCLUDE_BY_TYPE imageformats Qt6::QSvgPlugin Qt6::QJpegPlugin
-        INCLUDE_BY_TYPE iconengines Qt6::QSvgIconPlugin)
+        INCLUDE_BY_TYPE iconengines Qt6::QSvgIconPlugin
+        INCLUDE_BY_TYPE sqldrivers Qt6::QSQLiteDriverPlugin)   # the IMDb title list (only SQLite: lessons-freereader 6.1)
     if(WIN32)
         # The normal Windows display plugin, plus "offscreen" for invisible tests (QT_QPA_PLATFORM=offscreen).
         qt_import_plugins(app INCLUDE_BY_TYPE platforms Qt6::QWindowsIntegrationPlugin Qt6::QOffscreenIntegrationPlugin)
