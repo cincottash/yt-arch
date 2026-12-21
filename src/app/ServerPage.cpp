@@ -555,6 +555,19 @@ QWidget* ServerPage::buildRight()
     connect(m_backBtn, &QToolButton::clicked, this, &ServerPage::back);
     connect(m_forwardBtn, &QToolButton::clicked, this, &ServerPage::forward);
     connect(m_pathBar, &PathBar::openPath, this, [this](const QString& p) { openFolder(p); });
+    connect(m_pathBar, &PathBar::childrenWanted, this, [this](const QString& folder) {
+        if (!m_conn->isOpen() || m_transferring) return;
+        const bool hidden = m_s.serverShowHidden;
+        m_conn->run<QStringList>([folder, hidden](core::SshSession& s) {
+            QList<RemoteEntry> e;
+            QString err;
+            QStringList dirs;
+            if (s.list(folder, &e, &err))
+                for (const RemoteEntry& x : e)
+                    if (x.isDir && (hidden || !x.name.startsWith(QLatin1Char('.')))) dirs << x.name;
+            return dirs;
+        }, [this, folder](const QStringList& dirs) { m_pathBar->showChildren(folder, dirs); });
+    });
     connect(m_pathBar, &PathBar::dropped, this, [this](const QString& folder, const QMimeData* d, Qt::DropAction a) {
         Q_UNUSED(a);
         dropOnFolder(d, QGuiApplication::keyboardModifiers() & Qt::ControlModifier ? Qt::CopyAction : Qt::MoveAction, folder);

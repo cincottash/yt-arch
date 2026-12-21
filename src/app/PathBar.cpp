@@ -12,6 +12,8 @@
 #include <QStackedLayout>
 #include <QToolButton>
 
+#include <algorithm>
+
 namespace {
 const char* kFolderProp = "yta_folder";
 const QString kInternalMime = QStringLiteral("application/x-yt-arch-remote");
@@ -71,14 +73,14 @@ void PathBar::setPath(const QString& path)
 void PathBar::rebuild()
 {
     // Taken out of the bar first (setParent): until deleteLater ran, tests and the layout would still find them.
-    for (QWidget* w : QList<QWidget*>(m_buttons.begin(), m_buttons.end()) + m_seps) {
+    for (QWidget* w : QList<QWidget*>(m_buttons.begin(), m_buttons.end()) + QList<QWidget*>(m_arrows.begin(), m_arrows.end())) {
         m_row->removeWidget(w);
         w->hide();
         w->setParent(nullptr);
         w->deleteLater();
     }
     m_buttons.clear();
-    m_seps.clear();
+    m_arrows.clear();
     if (m_path.isEmpty()) {
         fit();
         return;
@@ -95,12 +97,6 @@ void PathBar::rebuild()
     int at = 1;   // after "…"
     for (int i = 0; i < folders.size(); ++i) {
         const QString f = folders.at(i);
-        if (i > 0) {
-            auto* sep = new QLabel(QStringLiteral("›"));
-            sep->setObjectName(QStringLiteral("muted"));
-            m_row->insertWidget(at++, sep);
-            m_seps << sep;
-        }
         auto* b = new QToolButton;
         b->setObjectName(QStringLiteral("crumb"));
         b->setText(f == QLatin1String("/") ? QStringLiteral("/") : f.section(QLatin1Char('/'), -1));
@@ -112,8 +108,41 @@ void PathBar::rebuild()
         connect(b, &QToolButton::clicked, this, [this, f] { emit openPath(f); });
         m_row->insertWidget(at++, b);
         m_buttons << b;
+        // "›": the folders inside this one, to jump to (as File Explorer's arrows).
+        auto* arrow = new QToolButton;
+        arrow->setObjectName(QStringLiteral("crumb"));
+        arrow->setText(QStringLiteral("›"));
+        arrow->setToolTip(QStringLiteral("The folders in %1").arg(f));
+        arrow->setProperty(kFolderProp, f);
+        connect(arrow, &QToolButton::clicked, this, [this, f] { emit childrenWanted(f); });
+        m_row->insertWidget(at++, arrow);
+        m_arrows << arrow;
     }
     fit();
+}
+
+QMenu* PathBar::childrenMenu(const QString& folder, const QStringList& names)
+{
+    if (m_childMenu) m_childMenu->deleteLater();
+    m_childMenu = new QMenu(this);
+    QStringList sorted = names;
+    std::sort(sorted.begin(), sorted.end(), [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
+    for (const QString& n : std::as_const(sorted)) {
+        const QString to = core::joinRemote(folder, n);
+        m_childMenu->addAction(n, this, [this, to] { emit openPath(to); });
+    }
+    if (sorted.isEmpty()) m_childMenu->addAction(QStringLiteral("No Folders Inside"))->setEnabled(false);
+    return m_childMenu;
+}
+
+void PathBar::showChildren(const QString& folder, const QStringList& names)
+{
+    QToolButton* under = nullptr;
+    for (QToolButton* a : std::as_const(m_arrows))
+        if (a->property(kFolderProp).toString() == folder) under = a;
+    if (!under || !under->isVisible()) return;
+    QMenu* m = childrenMenu(folder, names);
+    m->popup(under->mapToGlobal(QPoint(0, under->height())));
 }
 
 // The parts that fit, from the end (the folder shown); the rest behind "…".
@@ -123,7 +152,7 @@ void PathBar::fit()
     int used = 0;
     int firstShown = int(m_buttons.size());
     for (int i = int(m_buttons.size()) - 1; i >= 0; --i) {
-        const int w = m_buttons.at(i)->sizeHint().width() + (i > 0 ? m_seps.at(i - 1)->sizeHint().width() : 0);
+        const int w = m_buttons.at(i)->sizeHint().width() + m_arrows.at(i)->sizeHint().width();
         if (used + w > room && i < m_buttons.size() - 1) break;
         used += w;
         firstShown = i;
@@ -133,7 +162,7 @@ void PathBar::fit()
     for (int i = 0; i < m_buttons.size(); ++i) {
         const bool shown = i >= firstShown;
         m_buttons.at(i)->setVisible(shown);
-        if (i > 0) m_seps.at(i - 1)->setVisible(shown && i > firstShown);
+        m_arrows.at(i)->setVisible(shown);
         if (!shown) {
             const QString f = m_buttons.at(i)->property(kFolderProp).toString();
             menu->addAction(f, this, [this, f] { emit openPath(f); });

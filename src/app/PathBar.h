@@ -20,9 +20,14 @@ public:
     void edit();                                   // the text box, with the path selected (Ctrl+L)
     bool editing() const;
     QList<QToolButton*> crumbs() const { return m_buttons; }   // tests: the parts shown
+    QList<QToolButton*> arrows() const { return m_arrows; }    // tests: the "›" after each part
+    // The folders inside `folder` for the "›" after it (as File Explorer's): the menu is shown under that "›".
+    void showChildren(const QString& folder, const QStringList& names);
+    QMenu* childrenMenu(const QString& folder, const QStringList& names);   // tests: the menu itself (not shown)
 
 signals:
     void openPath(const QString& path);
+    void childrenWanted(const QString& folder);    // a "›" was clicked: list its folders, then showChildren()
     // A drop on a part (files dragged from the list): moved (or copied, with Ctrl) into that folder.
     void dropped(const QString& folder, const QMimeData* data, Qt::DropAction action);
 
@@ -41,5 +46,6 @@ private:
     QLineEdit* m_edit = nullptr;
     QToolButton* m_more = nullptr;                 // "…": the parts that don't fit
     QList<QToolButton*> m_buttons;
-    QList<QWidget*> m_seps;
+    QList<QToolButton*> m_arrows;                  // m_arrows[i]: after m_buttons[i]
+    QMenu* m_childMenu = nullptr;
 };
