@@ -1,6 +1,6 @@
-// The Torrents page (Sources > Torrents): the torrents in qBittorrent, through its Web UI: progress, speeds, pause,
-// resume, remove (keeping the files unless asked), add a magnet link or a .torrent file, and open a finished one's
-// folder on the Staging page.
+// The Torrents page (Sources > Torrents): the torrents of the chosen engine, qBittorrent (through its Web UI) or the
+// app's own (libtorrent): progress, speeds, pause, resume, remove (keeping the files unless asked), add a magnet
+// link or a .torrent file, and open a finished one's folder on the Staging page.
 #pragma once
 
 #include "Page.h"
@@ -18,9 +18,12 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
+class QSpinBox;
 class QTableView;
+class BuiltinTorrents;
 class Cards;
 class QbtClient;
+class TorrentEngine;
 
 class TorrentModel : public QAbstractTableModel {
     Q_OBJECT
@@ -61,9 +64,16 @@ public:
     void saveState() override;
     void log(const QString& text, bool detailed = false) override;
 
-    void connectToQbt();
+    void connectEngine();                   // sign in to qBittorrent, or start the built-in engine
+    void disconnectEngine();
+    void startIfChosen();                   // at the app's start: the chosen engine connects by itself
+    void setEngine(const QString& key);     // "qbittorrent" or "builtin"
+    QString engineKey() const;
     bool isConnected() const { return m_connected; }
     TorrentModel* model() const { return m_model; }
+    BuiltinTorrents* builtin() const { return m_lt; }
+    void setBuiltinStateFolder(const QString& folder) { m_stateFolder = folder; }   // tests
+    void setLoopbackOnly(bool on) { m_loopbackOnly = on; }                         // tests: no real network
     void refresh();
 
 signals:
@@ -88,10 +98,17 @@ private:
     void addFile();
     void updateButtons();
     void saveSettingsSoon();
+    void applyBuiltinOptions();
+    void chooseSaveFolder();
+    QString who() const;                    // "qBittorrent" or "The built-in engine", in messages
 
     Settings& m_s;
     Cards* m_cards = nullptr;
     QbtClient* m_qbt = nullptr;
+    BuiltinTorrents* m_lt = nullptr;
+    TorrentEngine* m_engine = nullptr;      // one of the two
+    QString m_stateFolder;                  // the built-in engine's state; empty: <app data>/torrents
+    bool m_loopbackOnly = false;
     QMenu* m_menu = nullptr;
     bool m_connected = false;
     bool m_connecting = false;
@@ -99,6 +116,12 @@ private:
     QList<core::QbtTorrent> m_last;
 
     QScrollArea* m_leftScroll = nullptr;
+    QComboBox* m_engineCombo = nullptr;
+    QWidget* m_qbtBox = nullptr;            // the Web UI's fields
+    QWidget* m_ltBox = nullptr;             // the built-in engine's fields
+    QSpinBox* m_port = nullptr;
+    QSpinBox* m_downLimit = nullptr;
+    QSpinBox* m_upLimit = nullptr;
     QLineEdit* m_url = nullptr;
     QLineEdit* m_user = nullptr;
     QLineEdit* m_password = nullptr;

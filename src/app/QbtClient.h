@@ -2,16 +2,14 @@
 // qBittorrent 4 and 5 (5 renamed pause and resume to stop and start).
 #pragma once
 
-#include "core/Services.h"
+#include "TorrentEngine.h"
 
-#include <QObject>
 #include <QUrl>
-#include <functional>
 
 class QNetworkAccessManager;
 class QNetworkReply;
 
-class QbtClient : public QObject {
+class QbtClient : public TorrentEngine {
     Q_OBJECT
 public:
     explicit QbtClient(QObject* parent = nullptr);
@@ -19,14 +17,16 @@ public:
     QString version() const { return m_version; }
     bool signedIn() const { return m_signedIn; }
 
+    QString name() const override { return QStringLiteral("qBittorrent %1").arg(m_version); }
+    void start(Done done) override { signIn(std::move(done)); }
     void signIn(std::function<void(bool ok, QString error)> done);
-    void torrents(std::function<void(bool ok, QList<core::QbtTorrent> list, QString error)> done);
-    void pause(const QStringList& hashes, std::function<void(bool, QString)> done);
-    void resume(const QStringList& hashes, std::function<void(bool, QString)> done);
-    void remove(const QStringList& hashes, bool deleteFiles, std::function<void(bool, QString)> done);
-    void addUrls(const QStringList& urls, const QString& savePath, std::function<void(bool, QString)> done);
-    void addFile(const QString& torrentFile, const QString& savePath, std::function<void(bool, QString)> done);
-    void defaultSavePath(std::function<void(QString)> done);
+    void torrents(std::function<void(bool ok, QList<core::QbtTorrent> list, QString error)> done) override;
+    void pause(const QStringList& hashes, std::function<void(bool, QString)> done) override;
+    void resume(const QStringList& hashes, std::function<void(bool, QString)> done) override;
+    void remove(const QStringList& hashes, bool deleteFiles, std::function<void(bool, QString)> done) override;
+    void addUrls(const QStringList& urls, const QString& savePath, std::function<void(bool, QString)> done) override;
+    void addFile(const QString& torrentFile, const QString& savePath, std::function<void(bool, QString)> done) override;
+    void defaultSavePath(std::function<void(QString)> done) override;
 
 private:
     QNetworkReply* get(const QString& path);

@@ -1,6 +1,7 @@
 #include "TorrentsPage.h"
 
 #include "AppData.h"
+#include "BuiltinTorrents.h"
 #include "Cards.h"
 #include "FileDialogs.h"
 #include "Net.h"
@@ -24,7 +25,10 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStyledItemDelegate>
 #include <QTableView>
 #include <QTime>
@@ -33,7 +37,7 @@
 using core::QbtTorrent;
 
 namespace {
-const QString kQbt = QStringLiteral("QBITTORRENT");
+const QString kEngine = QStringLiteral("ENGINE");
 const QString kAdd = QStringLiteral("ADD TORRENT");
 const QString kList = QStringLiteral("TORRENTS");
 const QString kActivity = QStringLiteral("ACTIVITY");
@@ -179,6 +183,10 @@ QVariant TorrentModel::headerData(int section, Qt::Orientation o, int role) cons
 TorrentsPage::TorrentsPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
 {
     m_qbt = new QbtClient(this);
+    m_lt = new BuiltinTorrents(this);
+    m_engine = m_s.torrentEngine == QLatin1String("builtin") ? static_cast<TorrentEngine*>(m_lt) : m_qbt;
+    for (TorrentEngine* e : {static_cast<TorrentEngine*>(m_qbt), static_cast<TorrentEngine*>(m_lt)})
+        connect(e, &TorrentEngine::message, this, [this](const QString& t) { log(t); });
     m_cards = new Cards(s, key(), this);
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(400);
@@ -202,14 +210,15 @@ TorrentsPage::TorrentsPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     v->addWidget(columns, 1);
     v->addWidget(buildBottom());
     buildMenu();
-    m_cards->setup(qobject_cast<QVBoxLayout*>(m_leftScroll->widget()->layout()), m_leftScroll->widget(), m_leftScroll, {kQbt, kAdd},
+    m_cards->setup(qobject_cast<QVBoxLayout*>(m_leftScroll->widget()->layout()), m_leftScroll->widget(), m_leftScroll, {kEngine, kAdd},
                    &m_s.torrentsLeftCards, qobject_cast<QVBoxLayout*>(right->layout()), right, {kList, kActivity},
                    &m_s.torrentsRightCards, {kList, kActivity});
     applyLook();
-    updateButtons();
+    setEngine(m_s.torrentEngine);
 }
 
-TorrentsPage::~TorrentsPage() = default;
+// The built-in engine writes every torrent's state before the app goes (a few seconds at most).
+TorrentsPage::~TorrentsPage() { m_lt->stop(); }
 
 QWidget* TorrentsPage::buildLeft()
 {
@@ -218,7 +227,21 @@ QWidget* TorrentsPage::buildLeft()
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(12);
     QVBoxLayout* b = nullptr;
-    lay->addWidget(m_cards->make(kQbt, &b));
+    lay->addWidget(m_cards->make(kEngine, &b));
+    auto* engineForm = new QFormLayout;
+    m_engineCombo = new QComboBox;
+    m_engineCombo->addItem(QStringLiteral("qBittorrent Web UI"), QStringLiteral("qbittorrent"));
+    m_engineCombo->addItem(QStringLiteral("Built-In Engine"), QStringLiteral("builtin"));
+    m_engineCombo->setToolTip(QStringLiteral("qBittorrent Web UI: the torrents of the qBittorrent program on this PC or another one.\n"
+                                             "Built-In Engine: the app downloads torrents itself, while it runs."));
+    engineForm->addRow(QStringLiteral("Engine"), m_engineCombo);
+    b->addLayout(engineForm);
+    connect(m_engineCombo, &QComboBox::activated, this, [this] { setEngine(m_engineCombo->currentData().toString()); });
+
+    // qBittorrent's Web UI
+    m_qbtBox = new QWidget;
+    auto* qv = new QVBoxLayout(m_qbtBox);
+    qv->setContentsMargins(0, 0, 0, 0);
     auto* form = new QFormLayout;
     m_url = new QLineEdit(m_s.qbtUrl);
     m_url->setPlaceholderText(QStringLiteral("http://localhost:8080"));
@@ -230,29 +253,61 @@ QWidget* TorrentsPage::buildLeft()
     form->addRow(QStringLiteral("Web UI Address"), m_url);
     form->addRow(QStringLiteral("User"), m_user);
     form->addRow(QStringLiteral("Password"), m_password);
-    b->addLayout(form);
+    qv->addLayout(form);
+    auto* note = new QLabel(QStringLiteral("qBittorrent shows its torrents to this app through its Web UI. In qBittorrent: "
+                                           "Tools, Options, Web UI: tick Web User Interface, and set a user name and password "
+                                           "(or tick Bypass Authentication for Clients on Localhost)."));
+    note->setObjectName(QStringLiteral("muted"));
+    note->setWordWrap(true);
+    qv->addWidget(note);
+    b->addWidget(m_qbtBox);
+
+    // The built-in engine
+    m_ltBox = new QWidget;
+    auto* lv = new QVBoxLayout(m_ltBox);
+    lv->setContentsMargins(0, 0, 0, 0);
+    auto* ltForm = new QFormLayout;
+    ltForm->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
+    m_port = new QSpinBox;
+    m_port->setRange(1024, 65535);
+    m_port->setValue(m_s.torrentPort > 0 ? m_s.torrentPort : 1024);
+    if (m_s.torrentPort <= 0) m_port->setSpecialValueText(QStringLiteral("Picked at Start"));
+    m_port->setToolTip(QStringLiteral("The port other peers reach this PC on. Your router forwards it by itself if it allows that (UPnP)."));
+    auto limitBox = [](int kib) {
+        auto* sb = new QSpinBox;
+        sb->setRange(0, 1000000);
+        sb->setSingleStep(100);
+        sb->setSuffix(QStringLiteral(" KiB/s"));
+        sb->setSpecialValueText(QStringLiteral("No Limit"));
+        sb->setValue(kib);
+        return sb;
+    };
+    m_downLimit = limitBox(m_s.torrentDownKiB);
+    m_upLimit = limitBox(m_s.torrentUpKiB);
+    ltForm->addRow(QStringLiteral("Port"), m_port);
+    ltForm->addRow(QStringLiteral("Download Limit"), m_downLimit);
+    ltForm->addRow(QStringLiteral("Upload Limit"), m_upLimit);
+    lv->addLayout(ltForm);
+    auto* ltNote = new QLabel(QStringLiteral("Torrents download inside this app while it runs (libtorrent %1), and carry on where they "
+                                             "stopped when it starts again. Windows may ask once whether to let the app through its firewall.")
+                                  .arg(BuiltinTorrents::libraryVersion()));
+    ltNote->setObjectName(QStringLiteral("muted"));
+    ltNote->setWordWrap(true);
+    lv->addWidget(ltNote);
+    b->addWidget(m_ltBox);
+    for (QSpinBox* sb : {m_port, m_downLimit, m_upLimit})
+        connect(sb, &QSpinBox::editingFinished, this, &TorrentsPage::applyBuiltinOptions);
+    connect(m_port, &QSpinBox::valueChanged, this, [this] { m_port->setSpecialValueText(QString()); });
+
     m_connectBtn = new QPushButton(QStringLiteral("Connect"));
     m_connectBtn->setObjectName(QStringLiteral("primary"));
     b->addWidget(m_connectBtn);
     m_status = new QLabel(QStringLiteral("Not connected."));
     m_status->setWordWrap(true);
     b->addWidget(m_status);
-    auto* note = new QLabel(QStringLiteral("qBittorrent shows its torrents to this app through its Web UI. In qBittorrent: "
-                                           "Tools, Options, Web UI: tick Web User Interface, and set a user name and password "
-                                           "(or tick Bypass Authentication for Clients on Localhost)."));
-    note->setObjectName(QStringLiteral("muted"));
-    note->setWordWrap(true);
-    b->addWidget(note);
     connect(m_connectBtn, &QPushButton::clicked, this, [this] {
-        if (m_connected) {
-            m_connected = false;
-            m_poll.stop();
-            m_model->setTorrents({});
-            m_status->setText(QStringLiteral("Not connected."));
-            updateButtons();
-        } else {
-            connectToQbt();
-        }
+        if (m_connected) disconnectEngine();
+        else connectEngine();
     });
 
     lay->addWidget(m_cards->make(kAdd, &b));
@@ -271,11 +326,27 @@ QWidget* TorrentsPage::buildLeft()
     b->addLayout(r2);
     auto* form2 = new QFormLayout;
     m_saveTo = new QComboBox;
-    m_saveTo->setToolTip(QStringLiteral("Where qBittorrent saves it. qBittorrent's own folders are listed."));
+    m_saveTo->setToolTip(QStringLiteral("Where the torrent is saved. qBittorrent's own folders are listed."));
+    m_saveTo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_saveTo->setMinimumContentsLength(12);
+    m_saveTo->addItem(QStringLiteral("Default Folder"), QString());
     for (const QString& f : StagingPage::qbittorrentFolders()) m_saveTo->addItem(QDir::toNativeSeparators(f), f);
-    if (m_saveTo->count() == 0) m_saveTo->addItem(QStringLiteral("qBittorrent's Default Folder"), QString());
-    form2->addRow(QStringLiteral("Save To"), m_saveTo);
+    if (!m_s.torrentSaveTo.isEmpty()) {
+        if (m_saveTo->findData(m_s.torrentSaveTo) < 0) m_saveTo->addItem(QDir::toNativeSeparators(m_s.torrentSaveTo), m_s.torrentSaveTo);
+        m_saveTo->setCurrentIndex(m_saveTo->findData(m_s.torrentSaveTo));
+    }
+    auto* chooseBtn = new QPushButton(QStringLiteral("Choose…"));
+    chooseBtn->setToolTip(QStringLiteral("Save to another folder."));
+    auto* saveRow = new QHBoxLayout;
+    saveRow->addWidget(m_saveTo, 1);
+    saveRow->addWidget(chooseBtn);
+    form2->addRow(QStringLiteral("Save To"), saveRow);
     b->addLayout(form2);
+    connect(chooseBtn, &QPushButton::clicked, this, &TorrentsPage::chooseSaveFolder);
+    connect(m_saveTo, &QComboBox::activated, this, [this] {
+        m_s.torrentSaveTo = m_saveTo->currentData().toString();
+        saveSettingsSoon();
+    });
     connect(addBtn, &QPushButton::clicked, this, &TorrentsPage::addLink);
     connect(m_link, &QLineEdit::returnPressed, this, &TorrentsPage::addLink);
     connect(fileBtn, &QPushButton::clicked, this, &TorrentsPage::addFile);
@@ -433,7 +504,7 @@ QWidget* TorrentsPage::buildBottom()
 void TorrentsPage::buildMenu()
 {
     m_menu = new QMenu(QStringLiteral("&Torrents"), this);
-    m_menu->addAction(QStringLiteral("&Connect"), this, &TorrentsPage::connectToQbt);
+    m_menu->addAction(QStringLiteral("&Connect"), this, [this] { m_connectBtn->click(); });   // its text follows the button's
     m_menu->addAction(QStringLiteral("&Refresh"), this, &TorrentsPage::refresh)->setShortcut(QKeySequence(Qt::Key_F5));
     m_menu->addSeparator();
     m_menu->addAction(QStringLiteral("&Pause"), this, [this] { act(QStringLiteral("pause")); });
@@ -444,7 +515,8 @@ void TorrentsPage::buildMenu()
     m_menu->addAction(QStringLiteral("Add .torrent &File…"), this, &TorrentsPage::addFile);
     connect(m_menu, &QMenu::aboutToShow, this, [this] {
         const QList<QAction*> a = m_menu->actions();
-        a.at(0)->setEnabled(!m_connected && !m_connecting);
+        a.at(0)->setText(QLatin1Char('&') + m_connectBtn->text());
+        a.at(0)->setEnabled(!m_connecting);
         a.at(1)->setEnabled(m_connected);
         a.at(3)->setEnabled(m_pauseBtn->isEnabled());
         a.at(4)->setEnabled(m_resumeBtn->isEnabled());
@@ -454,36 +526,99 @@ void TorrentsPage::buildMenu()
     });
 }
 
-void TorrentsPage::connectToQbt()
+QString TorrentsPage::engineKey() const { return m_engine == m_lt ? QStringLiteral("builtin") : QStringLiteral("qbittorrent"); }
+
+QString TorrentsPage::who() const { return m_engine == m_lt ? QStringLiteral("The built-in engine") : QStringLiteral("qBittorrent"); }
+
+void TorrentsPage::setEngine(const QString& key)
+{
+    TorrentEngine* want = key == QLatin1String("builtin") ? static_cast<TorrentEngine*>(m_lt) : m_qbt;
+    if (want != m_engine) {
+        if (m_connected || m_connecting) disconnectEngine();
+        m_engine = want;
+        log(QStringLiteral("Engine: %1.").arg(want == m_lt ? QStringLiteral("the built-in one") : QStringLiteral("qBittorrent's Web UI")));
+    }
+    if (m_s.torrentEngine != engineKey()) {
+        m_s.torrentEngine = engineKey();
+        saveSettingsSoon();
+    }
+    m_engineCombo->setCurrentIndex(m_engineCombo->findData(engineKey()));
+    m_qbtBox->setVisible(m_engine == m_qbt);
+    m_ltBox->setVisible(m_engine == m_lt);
+    if (!m_connected && !m_connecting) m_status->setText(m_engine == m_lt ? QStringLiteral("Stopped.") : QStringLiteral("Not connected."));
+    updateButtons();
+}
+
+void TorrentsPage::startIfChosen() { connectEngine(); }
+
+void TorrentsPage::applyBuiltinOptions()
+{
+    m_s.torrentPort = m_port->specialValueText().isEmpty() ? m_port->value() : m_s.torrentPort;
+    m_s.torrentDownKiB = m_downLimit->value();
+    m_s.torrentUpKiB = m_upLimit->value();
+    saveSettingsSoon();
+    BuiltinOptions o;
+    o.stateFolder = m_stateFolder.isEmpty() ? appdata::folder() + QStringLiteral("/torrents") : m_stateFolder;
+    // A torrent without a chosen folder goes where qBittorrent puts them, so Staging finds it the same way.
+    const QStringList qf = StagingPage::qbittorrentFolders();
+    o.defaultSave = qf.isEmpty() ? QString() : qf.first();
+    o.port = m_s.torrentPort;
+    o.downKiB = m_s.torrentDownKiB;
+    o.upKiB = m_s.torrentUpKiB;
+    o.loopbackOnly = m_loopbackOnly;
+    m_lt->setOptions(o);
+}
+
+void TorrentsPage::connectEngine()
 {
     if (m_connecting || m_connected) return;
-    m_s.qbtUrl = m_url->text().trimmed();
-    m_s.qbtUser = m_user->text().trimmed();
-    saveSettingsSoon();
-    const QString pw = m_password->text();
-    if (pw != secrets::load(kSecret)) {
-        if (pw.isEmpty()) secrets::remove(kSecret);
-        else secrets::save(kSecret, pw);
+    if (m_engine == m_qbt) {
+        m_s.qbtUrl = m_url->text().trimmed();
+        m_s.qbtUser = m_user->text().trimmed();
+        saveSettingsSoon();
+        const QString pw = m_password->text();
+        if (pw != secrets::load(kSecret)) {
+            if (pw.isEmpty()) secrets::remove(kSecret);
+            else secrets::save(kSecret, pw);
+        }
+        m_qbt->setServer(m_s.qbtUrl, m_s.qbtUser, pw);
+    } else {
+        if (m_s.torrentPort <= 0 && !m_loopbackOnly) {
+            // One port, kept from now on, so peers and the router find this PC at the same place every time.
+            m_s.torrentPort = int(QRandomGenerator::global()->bounded(20000, 60000));
+            const QSignalBlocker block(m_port);
+            m_port->setSpecialValueText(QString());
+            m_port->setValue(m_s.torrentPort);
+        }
+        applyBuiltinOptions();
     }
-    m_qbt->setServer(m_s.qbtUrl, m_s.qbtUser, pw);
+    TorrentEngine* engine = m_engine;
     m_connecting = true;
-    m_status->setText(QStringLiteral("Connecting…"));
+    m_status->setText(engine == m_lt ? QStringLiteral("Starting…") : QStringLiteral("Connecting…"));
     updateButtons();
-    m_qbt->signIn([this](bool ok, const QString& error) {
+    engine->start([this, engine](bool ok, const QString& error) {
+        if (engine != m_engine) return;   // the engine was switched meanwhile
         m_connecting = false;
         if (!ok) {
             m_status->setText(error);
-            log(QStringLiteral("Couldn't connect to qBittorrent: %1").arg(error));
+            log(engine == m_lt ? QStringLiteral("The built-in engine didn't start: %1").arg(error)
+                               : QStringLiteral("Couldn't connect to qBittorrent: %1").arg(error));
             updateButtons();
             return;
         }
         m_connected = true;
-        m_status->setText(QStringLiteral("Connected to qBittorrent %1.").arg(m_qbt->version()));
-        log(m_status->text());
-        m_qbt->defaultSavePath([this](const QString& p) {
+        if (engine == m_lt) {
+            const int port = m_lt->listenPort();
+            m_status->setText(port > 0 ? QStringLiteral("Running, on port %1.").arg(port) : QStringLiteral("Running."));
+            log(QStringLiteral("The built-in engine started (libtorrent %1).").arg(BuiltinTorrents::libraryVersion()));
+        } else {
+            m_status->setText(QStringLiteral("Connected to %1.").arg(m_qbt->name()));
+            log(m_status->text());
+        }
+        engine->defaultSavePath([this](const QString& p) {
             if (p.isEmpty()) return;
             m_defaultSave = QDir::cleanPath(QDir::fromNativeSeparators(p));
-            if (m_saveTo->findData(m_defaultSave) < 0) m_saveTo->insertItem(0, QDir::toNativeSeparators(m_defaultSave), m_defaultSave);
+            m_saveTo->setItemText(0, QStringLiteral("Default Folder (%1)").arg(QDir::toNativeSeparators(m_defaultSave)));
         });
         refresh();
         if (isVisible()) m_poll.start();
@@ -491,10 +626,38 @@ void TorrentsPage::connectToQbt()
     });
 }
 
+void TorrentsPage::disconnectEngine()
+{
+    const bool wasBuiltin = m_engine == m_lt && (m_connected || m_connecting);
+    m_connected = m_connecting = false;
+    m_poll.stop();
+    m_engine->stop();
+    m_last.clear();
+    m_model->setTorrents({});
+    m_summary->clear();
+    m_saveTo->setItemText(0, QStringLiteral("Default Folder"));
+    m_status->setText(m_engine == m_lt ? QStringLiteral("Stopped.") : QStringLiteral("Not connected."));
+    if (wasBuiltin) log(QStringLiteral("The built-in engine stopped; its torrents carry on when it starts again."));
+    updateButtons();
+    emit badgeChanged();
+}
+
+void TorrentsPage::chooseSaveFolder()
+{
+    const QString start = m_saveTo->currentData().toString().isEmpty() ? m_defaultSave : m_saveTo->currentData().toString();
+    const QString f = QFileDialog::getExistingDirectory(this, QStringLiteral("Save Torrents To"), start, filedialogs::options(QFileDialog::ShowDirsOnly));
+    if (f.isEmpty()) return;
+    const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(f));
+    if (m_saveTo->findData(clean) < 0) m_saveTo->addItem(QDir::toNativeSeparators(clean), clean);
+    m_saveTo->setCurrentIndex(m_saveTo->findData(clean));
+    m_s.torrentSaveTo = clean;
+    saveSettingsSoon();
+}
+
 void TorrentsPage::refresh()
 {
     if (!m_connected) return;
-    m_qbt->torrents([this](bool ok, const QList<QbtTorrent>& list, const QString& error) {
+    m_engine->torrents([this](bool ok, const QList<QbtTorrent>& list, const QString& error) {
         if (!ok) {
             m_connected = false;
             m_poll.stop();
@@ -519,7 +682,7 @@ void TorrentsPage::refresh()
         m_summary->setText(QStringLiteral("%1 · %2 downloading · ↓ %3 · ↑ %4")
                                .arg(core::fmt::countOf(list.size(), QStringLiteral("torrent"), QStringLiteral("torrents")), core::fmt::count(active),
                                     core::fmt::speed(double(down)), core::fmt::speed(double(up))));
-        m_emptyText->setText(list.isEmpty() ? QStringLiteral("No Torrents in qBittorrent") : QString());
+        m_emptyText->setText(list.isEmpty() ? (m_engine == m_lt ? QStringLiteral("No Torrents Yet") : QStringLiteral("No Torrents in qBittorrent")) : QString());
         m_emptyText->setVisible(list.isEmpty());
         m_emptyText->setGeometry(m_table->viewport()->rect());
         updateButtons();
@@ -550,11 +713,11 @@ void TorrentsPage::act(const QString& what)
     auto done = [this, what, n = h.size()](bool ok, const QString& error) {
         log(ok ? QStringLiteral("%1: %2.").arg(what == QLatin1String("pause") ? QStringLiteral("Paused") : QStringLiteral("Resumed"),
                                                core::fmt::countOf(n, QStringLiteral("torrent"), QStringLiteral("torrents")))
-               : QStringLiteral("qBittorrent didn't do it: %1").arg(error));
+               : QStringLiteral("%1 didn't do it: %2").arg(who(), error));
         refresh();
     };
-    if (what == QLatin1String("pause")) m_qbt->pause(h, done);
-    else m_qbt->resume(h, done);
+    if (what == QLatin1String("pause")) m_engine->pause(h, done);
+    else m_engine->resume(h, done);
 }
 
 void TorrentsPage::removeSelected()
@@ -562,8 +725,8 @@ void TorrentsPage::removeSelected()
     const QList<QbtTorrent> sel = selectedTorrents();
     if (sel.isEmpty() || !m_connected) return;
     QMessageBox box(QMessageBox::Question, QStringLiteral("Remove"),
-                    sel.size() == 1 ? QStringLiteral("Remove %1 from qBittorrent?").arg(sel.first().name)
-                                    : QStringLiteral("Remove these %1 from qBittorrent?").arg(core::fmt::countOf(sel.size(), QStringLiteral("torrent"), QStringLiteral("torrents"))),
+                    sel.size() == 1 ? QStringLiteral("Remove %1 from the list?").arg(sel.first().name)
+                                    : QStringLiteral("Remove these %1 from the list?").arg(core::fmt::countOf(sel.size(), QStringLiteral("torrent"), QStringLiteral("torrents"))),
                     QMessageBox::NoButton, this);
     box.setInformativeText(QStringLiteral("It stops seeding. The downloaded files stay where they are unless the box below is ticked."));
     auto* alsoFiles = new QCheckBox(QStringLiteral("Also Delete the Downloaded Files"));
@@ -575,10 +738,10 @@ void TorrentsPage::removeSelected()
     const bool files = alsoFiles->isChecked();
     QStringList h;
     for (const QbtTorrent& t : sel) h << t.hash;
-    m_qbt->remove(h, files, [this, n = sel.size(), files](bool ok, const QString& error) {
+    m_engine->remove(h, files, [this, n = sel.size(), files](bool ok, const QString& error) {
         log(ok ? QStringLiteral("Removed %1%2.").arg(core::fmt::countOf(n, QStringLiteral("torrent"), QStringLiteral("torrents")),
                                                      files ? QStringLiteral(" and their files") : QStringLiteral(" (the files stay)"))
-               : QStringLiteral("qBittorrent didn't remove it: %1").arg(error));
+               : QStringLiteral("%1 didn't remove it: %2").arg(who(), error));
         refresh();
     });
 }
@@ -591,8 +754,8 @@ void TorrentsPage::addLink()
         log(QStringLiteral("That isn't a magnet link or a link to a .torrent file."));
         return;
     }
-    m_qbt->addUrls({link}, m_saveTo->currentData().toString(), [this](bool ok, const QString& error) {
-        log(ok ? QStringLiteral("Added to qBittorrent.") : error);
+    m_engine->addUrls({link}, m_saveTo->currentData().toString(), [this](bool ok, const QString& error) {
+        log(ok ? QStringLiteral("Added.") : error);
         if (ok) m_link->clear();
         refresh();
     });
@@ -604,8 +767,8 @@ void TorrentsPage::addFile()
     const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Add .torrent File"), QDir::homePath(), QStringLiteral("Torrent Files (*.torrent)"),
                                                    nullptr, filedialogs::options());
     if (f.isEmpty()) return;
-    m_qbt->addFile(f, m_saveTo->currentData().toString(), [this, f](bool ok, const QString& error) {
-        log(ok ? QStringLiteral("Added %1 to qBittorrent.").arg(QFileInfo(f).fileName()) : error);
+    m_engine->addFile(f, m_saveTo->currentData().toString(), [this, f](bool ok, const QString& error) {
+        log(ok ? QStringLiteral("Added %1.").arg(QFileInfo(f).fileName()) : error);
         refresh();
     });
 }
@@ -615,14 +778,16 @@ void TorrentsPage::updateButtons()
     const QList<QbtTorrent> sel = selectedTorrents();
     int paused = 0;
     for (const QbtTorrent& t : sel) paused += t.isPaused();
-    m_connectBtn->setText(m_connected ? QStringLiteral("Disconnect") : m_connecting ? QStringLiteral("Connecting…") : QStringLiteral("Connect"));
+    const bool builtin = m_engine == m_lt;
+    if (builtin) m_connectBtn->setText(m_connected ? QStringLiteral("Stop Engine") : m_connecting ? QStringLiteral("Starting…") : QStringLiteral("Start Engine"));
+    else m_connectBtn->setText(m_connected ? QStringLiteral("Disconnect") : m_connecting ? QStringLiteral("Connecting…") : QStringLiteral("Connect"));
     m_connectBtn->setEnabled(!m_connecting);
     m_pauseBtn->setEnabled(m_connected && paused < sel.size());
     m_resumeBtn->setEnabled(m_connected && paused > 0);
     m_removeBtn->setEnabled(m_connected && !sel.isEmpty());
     m_stagingBtn->setEnabled(m_connected && sel.size() == 1);
     if (!m_connected) {
-        m_emptyText->setText(QStringLiteral("Not Connected to qBittorrent"));
+        m_emptyText->setText(builtin ? QStringLiteral("The Built-In Engine Is Stopped") : QStringLiteral("Not Connected to qBittorrent"));
         m_emptyText->setVisible(true);
         m_emptyText->setGeometry(m_table->viewport()->rect());
     }
@@ -638,8 +803,10 @@ QString TorrentsPage::badge() const
 
 QString TorrentsPage::statusText() const
 {
-    if (m_connecting) return QStringLiteral("● Connecting");
-    return m_connected ? QStringLiteral("● qBittorrent %1").arg(m_qbt->version()) : QStringLiteral("● Not Connected");
+    const bool builtin = m_engine == m_lt;
+    if (m_connecting) return builtin ? QStringLiteral("● Starting") : QStringLiteral("● Connecting");
+    if (!m_connected) return builtin ? QStringLiteral("● Engine Stopped") : QStringLiteral("● Not Connected");
+    return builtin ? QStringLiteral("● Built-In Engine") : QStringLiteral("● %1").arg(m_qbt->name());
 }
 
 QString TorrentsPage::statusTone() const { return m_connected ? QStringLiteral("ok") : QStringLiteral("idle"); }

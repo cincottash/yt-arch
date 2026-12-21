@@ -39,6 +39,11 @@ void fields(Settings& s, F&& f)
     f("transfer_right_cards", s.transferRightCards);
     f("server_left_cards", s.serverLeftCards);
     f("server_right_cards", s.serverRightCards);
+    f("torrent_engine", s.torrentEngine);
+    f("torrent_port", s.torrentPort);
+    f("torrent_down_kib", s.torrentDownKiB);
+    f("torrent_up_kib", s.torrentUpKiB);
+    f("torrent_save_to", s.torrentSaveTo);
     f("qbt_url", s.qbtUrl);
     f("qbt_user", s.qbtUser);
     f("torrents_table_state", s.torrentsTableState);

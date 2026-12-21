@@ -25,6 +25,7 @@ QString QbtTorrent::stateText() const
     if (s == QLatin1String("queuedDL") || s == QLatin1String("queuedUP")) return QStringLiteral("Queued");
     if (s.startsWith(QLatin1String("checking"))) return QStringLiteral("Checking");
     if (s == QLatin1String("moving")) return QStringLiteral("Moving");
+    if (s == QLatin1String("finishing")) return QStringLiteral("Writing to Disk");   // the built-in engine
     if (s == QLatin1String("missingFiles")) return QStringLiteral("Files Missing");
     if (s == QLatin1String("error")) return QStringLiteral("Error");
     return s;

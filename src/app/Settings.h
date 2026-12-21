@@ -79,9 +79,14 @@ struct Settings {
     bool transferRemoveAfter = false;    // take the sent files out of the Ready folder
     QStringList transferLeftCards, transferRightCards, serverLeftCards, serverRightCards;
 
-    // Torrents (qBittorrent's Web UI; its password in the credential store)
+    // Torrents: qBittorrent's Web UI (its password in the credential store) or the built-in engine (libtorrent)
+    QString torrentEngine = QStringLiteral("qbittorrent");   // qbittorrent, builtin
     QString qbtUrl = QStringLiteral("http://localhost:8080");
     QString qbtUser = QStringLiteral("admin");
+    int torrentPort = 0;                 // the built-in engine's port; 0: one is picked at its first start and kept
+    int torrentDownKiB = 0;              // its speed limits in KiB/s; 0: none
+    int torrentUpKiB = 0;
+    QString torrentSaveTo;               // the Save To folder last chosen; empty: the engine's default folder
     QByteArray torrentsTableState;
     QStringList torrentsLeftCards, torrentsRightCards;
 

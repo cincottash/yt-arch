@@ -8,7 +8,7 @@
 #include <QNetworkReply>
 #include <QUrlQuery>
 
-QbtClient::QbtClient(QObject* parent) : QObject(parent), m_net(new QNetworkAccessManager(this))
+QbtClient::QbtClient(QObject* parent) : TorrentEngine(parent), m_net(new QNetworkAccessManager(this))
 {
     m_net->setCookieJar(new QNetworkCookieJar(m_net));   // the SID cookie of the sign-in
 }

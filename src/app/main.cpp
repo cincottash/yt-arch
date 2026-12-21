@@ -109,6 +109,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     s.stagingFolder = staging;
     s.readyFolder = QDir(tmp.path()).filePath(QStringLiteral("Ready for Jellyfin"));
     s.page = cli.isSet(QStringLiteral("page")) ? cli.value(QStringLiteral("page")) : QStringLiteral("youtube");
+    if (cli.isSet(QStringLiteral("torrent-engine"))) s.torrentEngine = cli.value(QStringLiteral("torrent-engine"));   // shown only, never started
     core::SampleEngine engine;
     engine.bytesPerSecond = 60.0 * 1024 * 1024;
     auto* youtube = new YouTubePage(s, &engine, nullptr);
@@ -184,6 +185,7 @@ int main(int argc, char* argv[])
     cli.addOption({QStringLiteral("theme"), QStringLiteral("With --screenshot: the theme's key."), QStringLiteral("key")});
     cli.addOption({QStringLiteral("size"), QStringLiteral("With --screenshot: the window's size, such as 1500x880."), QStringLiteral("WxH")});
     cli.addOption({QStringLiteral("page"), QStringLiteral("With --screenshot: the page shown (youtube, staging)."), QStringLiteral("key")});
+    cli.addOption({QStringLiteral("torrent-engine"), QStringLiteral("With --screenshot: the Torrents page's engine (qbittorrent, builtin)."), QStringLiteral("key")});
     cli.addOption({QStringLiteral("channel"), QStringLiteral("With --screenshot: the channel to show (0 is the first)."), QStringLiteral("n")});
     cli.addOption({QStringLiteral("hover"), QStringLiteral("With --screenshot: show the thumbnail of this row."), QStringLiteral("row")});
     cli.addOption({QStringLiteral("fold"), QStringLiteral("With --screenshot: cards to fold, as page/TITLE."), QStringLiteral("titles")});
@@ -253,5 +255,9 @@ int main(int argc, char* argv[])
     if (sample) youtube->setChannels(core::sampleChannels(sampleDefaults(settings)));
     else youtube->setChannels(core::loadChannels(QDir(appdata::folder()).filePath(QStringLiteral("channels.json")), settings.defaults));
     w.show();
+    // The chosen torrent engine connects by itself (the built-in one picks up its torrents where they stopped).
+    if (!sample)
+        for (Page* p : more)
+            if (auto* t = qobject_cast<TorrentsPage*>(p)) QTimer::singleShot(0, t, &TorrentsPage::startIfChosen);
     return app.exec();
 }
