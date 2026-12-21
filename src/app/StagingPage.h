@@ -32,6 +32,7 @@ class QTableView;
 class QToolButton;
 class QVBoxLayout;
 class CardMover;
+class ListTable;
 
 struct StagingRow {
     enum Source { NoMatch, FromImdb, FromName, ByHand };
@@ -132,8 +133,6 @@ protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
-    void fitNewName();
-    bool m_fitting = false;
     struct Card {
         QFrame* frame = nullptr;
         QWidget* body = nullptr;
@@ -168,7 +167,7 @@ private:
     QString m_imdbDir;
     StagingModel* m_model = nullptr;
     StagingFilter* m_filter = nullptr;
-    QTableView* m_table = nullptr;
+    ListTable* m_table = nullptr;
     QMenu* m_menu = nullptr;
 
     QScrollArea* m_leftScroll = nullptr;

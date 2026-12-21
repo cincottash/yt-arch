@@ -2,6 +2,7 @@
 
 #include "AppData.h"
 #include "Cards.h"
+#include "ListTable.h"
 #include "Net.h"
 
 #include <QApplication>
@@ -28,8 +29,9 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSortFilterProxyModel>
+#include <QStandardItemModel>
 #include <QStandardPaths>
-#include <QTableWidget>
 #include <QTime>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -56,21 +58,46 @@ QLabel* note(const QString& text)
     return l;
 }
 
-QTableWidget* table(const QStringList& headers)
+constexpr int kSortRole = Qt::UserRole + 1;   // what a list sorts by (addresses by their numbers, dates by date)
+
+// A list of the page: its model holds the rows in the order they came; the list shows them sorted by the heading
+// clicked. Every heading's text sits left, as its values do.
+ListTable* table(QObject* owner, const QStringList& headers, QStandardItemModel** model)
 {
-    auto* t = new QTableWidget(0, int(headers.size()));
-    t->setHorizontalHeaderLabels(headers);
-    t->verticalHeader()->hide();
-    t->setShowGrid(false);
-    t->setAlternatingRowColors(true);
-    t->setSelectionBehavior(QAbstractItemView::SelectRows);
-    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    t->setWordWrap(false);
-    t->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    t->horizontalHeader()->setStretchLastSection(true);
-    t->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto* m = new QStandardItemModel(0, int(headers.size()), owner);
+    m->setHorizontalHeaderLabels(headers);
+    for (int c = 0; c < headers.size(); ++c) m->setHeaderData(c, Qt::Horizontal, int(Qt::AlignLeft | Qt::AlignVCenter), Qt::TextAlignmentRole);
+    auto* sort = new QSortFilterProxyModel(owner);
+    sort->setSourceModel(m);
+    sort->setSortRole(kSortRole);
+    auto* t = new ListTable;
+    t->setModel(sort);
     t->setMinimumHeight(120);
+    *model = m;
     return t;
+}
+
+QStandardItem* cell(const QString& text, const QVariant& sortKey = {})
+{
+    auto* it = new QStandardItem(text);
+    it->setData(sortKey.isValid() ? sortKey : QVariant(text.toLower()), kSortRole);
+    return it;
+}
+
+// An address sorts by its numbers (10.0.0.9 before 10.0.0.10); anything else after them, by its text.
+QVariant addressKey(const QString& ip)
+{
+    const QHostAddress a(ip);
+    bool ok = false;
+    const quint32 v4 = a.toIPv4Address(&ok);
+    return ok ? QStringLiteral("0%1").arg(v4, 10, 10, QLatin1Char('0')) : QStringLiteral("1") + ip.toLower();
+}
+
+void setEmpty(QLabel* label, QAbstractItemView* view, const QString& text, bool empty)
+{
+    label->setText(empty ? text : QString());
+    label->setVisible(empty);
+    label->setGeometry(view->viewport()->rect().adjusted(20, 10, -20, -10));
 }
 
 // Runs a program as administrator (Windows asks first) and doesn't wait. False if it couldn't start or was declined.
@@ -276,28 +303,45 @@ QWidget* NetworkPage::buildRight()
     lay->setSpacing(12);
     QVBoxLayout* b = nullptr;
     lay->addWidget(m_cards->make(kDevices, &b), 2);
-    m_devices = table({QStringLiteral("Device"), QStringLiteral("Tailscale Address"), QStringLiteral("System"), QStringLiteral("Status")});
-    m_devices->setColumnWidth(0, 240);
-    m_devices->setColumnWidth(1, 150);
-    m_devices->setColumnWidth(2, 100);
+    // Device takes the spare width (until its own edge is dragged); the address, system and status keep theirs.
+    m_devices = table(this, {QStringLiteral("Device"), QStringLiteral("Tailscale Address"), QStringLiteral("System"), QStringLiteral("Status")},
+                      &m_deviceModel);
+    m_devices->setColumns({QStringLiteral("network_devices"), {240, 150, 100, 200}, 0, 200, 50, 0, Qt::AscendingOrder},
+                          &m_s.networkDevicesTableState, &m_s.tablesKeepWidths);
+    connect(m_devices, &ListTable::columnsChanged, this, &NetworkPage::saveSettingsSoon);
     m_devices->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_devices, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        const int row = m_devices->rowAt(pos.y());
-        if (row < 0) return;
-        const QString ip = m_devices->item(row, 1)->text();
-        const QString dns = m_devices->item(row, 0)->toolTip();
+        const QModelIndex at = m_devices->indexAt(pos);
+        const int viewRow = at.isValid() ? at.row() : m_devices->rowAt(pos.y());
+        if (viewRow < 0) return;
+        auto* sort = static_cast<QSortFilterProxyModel*>(m_devices->model());
+        const int row = sort->mapToSource(sort->index(viewRow, 0)).row();
+        const QString ip = m_deviceModel->item(row, 1)->text();
+        const QString dns = m_deviceModel->item(row, 0)->toolTip();
         QMenu m(this);
         m.addAction(QStringLiteral("Copy Address"), this, [ip] { QApplication::clipboard()->setText(ip); });
         if (!dns.isEmpty()) m.addAction(QStringLiteral("Copy Name"), this, [dns] { QApplication::clipboard()->setText(dns); });
         m.exec(m_devices->viewport()->mapToGlobal(pos));
     });
     b->addWidget(m_devices, 1);
+    m_devicesEmpty = new QLabel(m_devices->viewport());
     lay->addWidget(m_cards->make(kHosts, &b), 2);
-    m_hosts = table({QStringLiteral("Domains"), QStringLiteral("Goes To"), QStringLiteral("Certificate"), QStringLiteral("On")});
-    m_hosts->setColumnWidth(0, 280);
-    m_hosts->setColumnWidth(1, 220);
-    m_hosts->setColumnWidth(2, 180);
+    // Domains takes the spare width (until its own edge is dragged); On keeps its own.
+    m_hosts = table(this, {QStringLiteral("Domains"), QStringLiteral("Goes To"), QStringLiteral("Certificate"), QStringLiteral("On")}, &m_hostModel);
+    m_hosts->setColumns({QStringLiteral("network_hosts"), {280, 220, 180, 70}, 0, 200, 50, 0, Qt::AscendingOrder},
+                        &m_s.networkHostsTableState, &m_s.tablesKeepWidths);
+    connect(m_hosts, &ListTable::columnsChanged, this, &NetworkPage::saveSettingsSoon);
     b->addWidget(m_hosts, 1);
+    m_hostsEmpty = new QLabel(m_hosts->viewport());
+    for (QLabel* l : {m_devicesEmpty, m_hostsEmpty}) {
+        l->setObjectName(QStringLiteral("emptyText"));
+        l->setAlignment(Qt::AlignCenter);
+        l->setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+    m_devices->viewport()->installEventFilter(this);   // keeps the empty texts centred
+    m_hosts->viewport()->installEventFilter(this);
+    setEmpty(m_devicesEmpty, m_devices, QStringLiteral("No Devices Found"), true);
+    setEmpty(m_hostsEmpty, m_hosts, QStringLiteral("No Proxy Hosts"), true);
     lay->addWidget(m_cards->make(kActivity, &b), 1);
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
@@ -449,7 +493,8 @@ void NetworkPage::tailscaleStatus()
     }
     run(tool, {QStringLiteral("status"), QStringLiteral("--json")}, 15000, [this](int, const QString& out, const QString& err) {
         m_ts = core::parseTailscaleStatus((out.isEmpty() ? err : out).toUtf8());
-        m_devices->setRowCount(0);
+        m_deviceModel->setRowCount(0);
+        setEmpty(m_devicesEmpty, m_devices, QStringLiteral("No Devices Found"), true);
         if (!m_ts.ok) {
             m_tsState->setText(m_ts.error.contains(QLatin1String("isn't running"))
                                    ? QStringLiteral("Tailscale's service isn't running on this computer: start the Tailscale app.")
@@ -471,18 +516,20 @@ void NetworkPage::tailscaleStatus()
         m_tsDown->setEnabled(running);
         QList<core::TailscaleDevice> all{m_ts.self};
         all << m_ts.peers;
-        m_devices->setRowCount(int(all.size()));
         for (int i = 0; i < all.size(); ++i) {
             const core::TailscaleDevice& d = all.at(i);
-            auto* name = new QTableWidgetItem(i == 0 ? d.name + QStringLiteral(" (This Computer)") : d.name);
+            // This computer first in A to Z order; the others by name.
+            QStandardItem* name = cell(i == 0 ? d.name + QStringLiteral(" (This Computer)") : d.name, QStringLiteral("%1%2").arg(i == 0 ? 0 : 1).arg(d.name.toLower()));
             name->setToolTip(d.dnsName);
-            m_devices->setItem(i, 0, name);
-            m_devices->setItem(i, 1, new QTableWidgetItem(d.ip));
-            m_devices->setItem(i, 2, new QTableWidgetItem(d.os));
             QString st = d.online ? QStringLiteral("● Online") : QStringLiteral("Offline");
             if (!d.online && d.lastSeen.isValid()) st += QStringLiteral(", seen %1").arg(QLocale::system().toString(d.lastSeen.toLocalTime(), QLocale::ShortFormat));
-            m_devices->setItem(i, 3, new QTableWidgetItem(st));
+            // Online first, then the most recently seen.
+            const QString seen = d.lastSeen.isValid() ? QStringLiteral("%1").arg(9999999999LL - d.lastSeen.toSecsSinceEpoch(), 10, 10, QLatin1Char('0'))
+                                                      : QStringLiteral("9999999999");
+            m_deviceModel->appendRow({name, cell(d.ip, addressKey(d.ip)), cell(d.os), cell(st, (d.online ? QStringLiteral("0") : QStringLiteral("1")) + seen)});
         }
+        m_devices->resortNow();
+        setEmpty(m_devicesEmpty, m_devices, QStringLiteral("No Devices Found"), all.isEmpty());
         emit statusChanged();
     });
 }
@@ -594,20 +641,22 @@ void NetworkPage::npmLoad()
         connect(hosts, &QNetworkReply::finished, this, [this, hosts] {
             hosts->deleteLater();
             const QList<core::ProxyHost> list = core::parseNpmProxyHosts(hosts->readAll());
-            m_hosts->setRowCount(int(list.size()));
-            for (int i = 0; i < list.size(); ++i) {
-                const core::ProxyHost& h = list.at(i);
-                m_hosts->setItem(i, 0, new QTableWidgetItem(h.domains.join(QStringLiteral(", "))));
-                m_hosts->setItem(i, 1, new QTableWidgetItem(h.forwardTo));
+            m_hostModel->setRowCount(0);
+            for (const core::ProxyHost& h : list) {
                 QString cert = h.ssl ? QStringLiteral("Yes") : QStringLiteral("None");
+                // By the date it runs out (the soonest first), those without a date after them.
+                QString certKey = h.ssl ? QStringLiteral("2") : QStringLiteral("3");
                 if (h.certificateExpires.isValid()) {
                     const qint64 days = QDateTime::currentDateTime().daysTo(h.certificateExpires);
                     cert = days < 0 ? QStringLiteral("✕ Expired") : QStringLiteral("Until %1").arg(QLocale::system().toString(h.certificateExpires.date(), QLocale::ShortFormat));
                     if (days >= 0 && days < 14) cert += QStringLiteral(" (soon)");
+                    certKey = QStringLiteral("1") + h.certificateExpires.toUTC().toString(Qt::ISODate);
                 }
-                m_hosts->setItem(i, 2, new QTableWidgetItem(cert));
-                m_hosts->setItem(i, 3, new QTableWidgetItem(h.enabled ? QStringLiteral("Yes") : QStringLiteral("No")));
+                m_hostModel->appendRow({cell(h.domains.join(QStringLiteral(", "))), cell(h.forwardTo), cell(cert, certKey),
+                                        cell(h.enabled ? QStringLiteral("Yes") : QStringLiteral("No"))});
             }
+            m_hosts->resortNow();
+            setEmpty(m_hostsEmpty, m_hosts, QStringLiteral("No Proxy Hosts"), list.isEmpty());
             log(QStringLiteral("%1 proxy hosts.").arg(list.size()));
         });
     });
@@ -641,7 +690,27 @@ QString NetworkPage::statusTone() const { return m_vpn.connected ? QStringLitera
 void NetworkPage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }
 void NetworkPage::setActivityShown(bool shown) { m_cards->setOpen(kActivity, shown); }
 bool NetworkPage::activityShown() const { return m_cards->isOpen(kActivity); }
-void NetworkPage::resetView() { m_cards->resetView(); }
+void NetworkPage::resetView()
+{
+    m_cards->resetView();
+    m_devices->resetColumns();   // widths, order and sort as at the start; the wide columns fill the lists again
+    m_hosts->resetColumns();
+}
+
+void NetworkPage::saveState()
+{
+    m_s.networkDevicesTableState = m_devices->horizontalHeader()->saveState();
+    m_s.networkHostsTableState = m_hosts->horizontalHeader()->saveState();
+}
+
+bool NetworkPage::eventFilter(QObject* watched, QEvent* e)
+{
+    if (e->type() == QEvent::Resize) {
+        if (m_devices && watched == m_devices->viewport()) m_devicesEmpty->setGeometry(m_devices->viewport()->rect().adjusted(20, 10, -20, -10));
+        if (m_hosts && watched == m_hosts->viewport()) m_hostsEmpty->setGeometry(m_hosts->viewport()->rect().adjusted(20, 10, -20, -10));
+    }
+    return Page::eventFilter(watched, e);
+}
 
 void NetworkPage::log(const QString& text, bool detailed)
 {

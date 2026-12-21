@@ -32,6 +32,15 @@ struct Settings {
     QByteArray geometry;
     QByteArray tableState;
     QString selectedChannel;
+    // Lists: the pages' tables (widths, order and sort; tableState and the pages' own below are the rest), the
+    // lists whose wide column keeps the width it was dragged to (youtube, staging, torrents, server, transfer,
+    // network_devices, network_hosts; the others fill the list's spare width), and the Show drop-downs.
+    QByteArray transferTableState;
+    QByteArray networkDevicesTableState;
+    QByteArray networkHostsTableState;
+    QStringList tablesKeepWidths;
+    QString stagingShow = QStringLiteral("all");     // all, needs, ready, done
+    QString torrentsShow = QStringLiteral("all");    // all, downloading, done, paused
 
     // Library (Settings window)
     bool writeNfo = true;                // Jellyfin info files (.nfo) beside each video

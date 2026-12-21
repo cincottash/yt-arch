@@ -20,6 +20,7 @@ class QScrollArea;
 class QTableView;
 class QVBoxLayout;
 class Cards;
+class ListTable;
 class SshConnection;
 
 class RemoteModel : public QAbstractTableModel {
@@ -116,7 +117,7 @@ private:
     QPushButton* m_removeBtn = nullptr;
     QLabel* m_status = nullptr;
     QLineEdit* m_pathEdit = nullptr;
-    QTableView* m_table = nullptr;
+    ListTable* m_table = nullptr;
     RemoteModel* m_model = nullptr;
     RemoteSort* m_sort = nullptr;
     QLabel* m_summary = nullptr;

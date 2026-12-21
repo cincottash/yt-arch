@@ -18,7 +18,7 @@ public:
     using QAbstractTableModel::QAbstractTableModel;
     void setChannel(core::Channel* c);          // nullptr: empty
     core::Channel* channel() const { return m_ch; }
-    void refresh();                             // the channel's videos changed
+    void refresh();                             // the channel's videos changed (rows stay if only their states did)
     void refreshVideo(const QString& videoId);
     void setProgress(const QString& videoId, int percent);   // -1: no longer downloading
     void setDataUnit(const QString& unit);
@@ -38,7 +38,9 @@ signals:
 
 private:
     QString statusText(const core::Video& v) const;
+    QStringList currentIds() const;
     core::Channel* m_ch = nullptr;
+    QStringList m_ids;                          // the videos the rows show, in order (as of the last reset)
     QHash<QString, int> m_progress;
     QString m_unit = QStringLiteral("auto");
     QColor m_ok, m_err, m_muted;

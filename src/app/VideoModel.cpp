@@ -12,12 +12,30 @@ void VideoModel::setChannel(core::Channel* c)
     beginResetModel();
     m_ch = c;
     m_progress.clear();
+    m_ids = currentIds();
     endResetModel();
 }
 
+QStringList VideoModel::currentIds() const
+{
+    QStringList ids;
+    if (!m_ch) return ids;
+    ids.reserve(m_ch->videos.size());
+    for (const core::Video& v : m_ch->videos) ids << v.id;
+    return ids;
+}
+
+// The same videos in the same places (only their states, sizes or choices changed): the rows stay, and so do the
+// selection and the scroll position. Videos added or removed: the list is read again.
 void VideoModel::refresh()
 {
+    const QStringList ids = currentIds();
+    if (ids == m_ids) {
+        if (!ids.isEmpty()) emit dataChanged(index(0, 0), index(int(ids.size()) - 1, ColumnCount - 1));
+        return;
+    }
     beginResetModel();
+    m_ids = ids;
     endResetModel();
 }
 
@@ -174,6 +192,9 @@ QVariant VideoModel::headerData(int section, Qt::Orientation o, int role) const
     }
     if (role == Qt::TextAlignmentRole)
         return int((section == Length || section == Size ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+    // The first click on a heading: newest, longest and largest first; titles and states A to Z.
+    if (role == Qt::InitialSortOrderRole)
+        return int(section == Uploaded || section == Length || section == Size ? Qt::DescendingOrder : Qt::AscendingOrder);
     if (role == Qt::ToolTipRole && section == Title)
         return QStringLiteral("Ticked videos are part of the library and downloaded on Start.");
     return {};

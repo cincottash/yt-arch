@@ -7,6 +7,7 @@
 #include "Net.h"
 #include "QbtClient.h"
 #include "StagingPage.h"
+#include "ListTable.h"
 #include "Themes.h"
 #include "core/Format.h"
 
@@ -33,6 +34,7 @@
 #include <QTableView>
 #include <QTime>
 #include <QVBoxLayout>
+#include <limits>
 
 using core::QbtTorrent;
 
@@ -77,18 +79,20 @@ protected:
     }
 };
 
-// The Done column as a bar with its number.
-class ProgressDelegate : public QStyledItemDelegate {
+// The Done column as a bar with its number (over the hover tint, as the other columns).
+class ProgressDelegate : public HoverDelegate {
 public:
     QColor accent, track;
-    using QStyledItemDelegate::QStyledItemDelegate;
-    void paint(QPainter* p, const QStyleOptionViewItem& o, const QModelIndex& i) const override
+    using HoverDelegate::HoverDelegate;
+
+protected:
+    void paintCell(QPainter* p, const QStyleOptionViewItem& o, const QModelIndex& i) const override
     {
         QStyleOptionViewItem opt = o;
         initStyleOption(&opt, i);
         const QString text = opt.text;
         opt.text.clear();
-        QStyledItemDelegate::paint(p, opt, i);
+        HoverDelegate::paintCell(p, opt, i);
         const double v = i.data(TorrentModel::ProgressRole).toDouble();
         const QRect r = o.rect.adjusted(6, o.rect.height() / 2 - 4, -56, -(o.rect.height() / 2 - 4));
         p->save();
@@ -155,7 +159,7 @@ QVariant TorrentModel::data(const QModelIndex& index, int role) const
         case Progress: return t->progress;
         case Down: return t->dlSpeed;
         case Up: return t->upSpeed;
-        case Eta: return t->eta;
+        case Eta: return t->isDone() || t->eta < 0 || t->eta >= 8640000 ? std::numeric_limits<qint64>::max() : t->eta;   // no time: last
         case State: return t->stateText();
         case Ratio: return t->ratio;
         }
@@ -175,6 +179,11 @@ QVariant TorrentModel::headerData(int section, Qt::Orientation o, int role) cons
     }
     if (role == Qt::TextAlignmentRole)
         return int((section == Size || section == Down || section == Up || section == Eta || section == Ratio ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+    // The first click on a heading: the largest, furthest along and fastest first, the shortest time left first,
+    // names and states A to Z.
+    if (role == Qt::InitialSortOrderRole)
+        return int(section == Size || section == Progress || section == Down || section == Up || section == Ratio ? Qt::DescendingOrder
+                                                                                                                    : Qt::AscendingOrder);
     return {};
 }
 
@@ -395,6 +404,7 @@ QWidget* TorrentsPage::buildRight()
     m_filterCombo->addItem(QStringLiteral("Show: Downloading"), QStringLiteral("downloading"));
     m_filterCombo->addItem(QStringLiteral("Show: Finished"), QStringLiteral("done"));
     m_filterCombo->addItem(QStringLiteral("Show: Paused"), QStringLiteral("paused"));
+    m_filterCombo->setCurrentIndex(qMax(0, m_filterCombo->findData(m_s.torrentsShow)));
     m_search = new QLineEdit;
     m_search->setPlaceholderText(QStringLiteral("Search Torrents"));
     m_search->setClearButtonEnabled(true);
@@ -406,51 +416,20 @@ QWidget* TorrentsPage::buildRight()
     m_filter = filter;
     m_filter->setSourceModel(m_model);
     m_filter->setSortRole(TorrentModel::SortRole);
-    m_table = new QTableView;
+    filter->show = m_filterCombo->currentData().toString();
+    m_table = new ListTable;
     m_table->setModel(m_filter);
     m_table->setItemDelegateForColumn(TorrentModel::Progress, new ProgressDelegate(m_table));
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_table->setAlternatingRowColors(true);
-    m_table->setShowGrid(false);
-    m_table->setWordWrap(false);
-    m_table->setSortingEnabled(true);
-    m_table->sortByColumn(TorrentModel::Name, Qt::AscendingOrder);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(30);
-    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setTextElideMode(Qt::ElideMiddle);
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     m_table->setMinimumHeight(170);
-    QHeaderView* hh = m_table->horizontalHeader();
-    hh->setSectionResizeMode(QHeaderView::Interactive);
-    hh->setStretchLastSection(false);
-    hh->setMinimumSectionSize(50);
-    hh->resizeSection(TorrentModel::Size, 80);
-    hh->resizeSection(TorrentModel::Progress, 130);
-    hh->resizeSection(TorrentModel::Down, 85);
-    hh->resizeSection(TorrentModel::Up, 85);
-    hh->resizeSection(TorrentModel::Eta, 90);
-    hh->resizeSection(TorrentModel::State, 120);
-    hh->resizeSection(TorrentModel::Ratio, 55);
-    if (!m_s.torrentsTableState.isEmpty()) hh->restoreState(m_s.torrentsTableState);
-    // Name takes what's left of the width when the window or another column changes size.
-    auto fit = [this] {
-        QHeaderView* h = m_table->horizontalHeader();
-        int others = 0;
-        for (int i = 1; i < TorrentModel::ColumnCount; ++i) others += h->sectionSize(i);
-        const int want = qMax(200, m_table->viewport()->width() - others);
-        if (h->sectionSize(TorrentModel::Name) != want) {
-            m_fitting = true;
-            h->resizeSection(TorrentModel::Name, want);
-            m_fitting = false;
-        }
-    };
-    connect(hh, &QHeaderView::sectionResized, this, [this, fit](int section, int, int) {
-        if (!m_fitting && section != TorrentModel::Name) fit();
-    });
+    // Every column can be dragged and moved; Name takes what's left of the width until its own edge is dragged.
+    // The list updates every 2 s, but sorts again only while the pointer is off it (rows never move under it).
+    m_table->setColumns({QStringLiteral("torrents"), {0, 80, 130, 85, 85, 90, 120, 55}, TorrentModel::Name, 200, 50, TorrentModel::Name,
+                         Qt::AscendingOrder},
+                        &m_s.torrentsTableState, &m_s.tablesKeepWidths);
+    connect(m_table, &ListTable::columnsChanged, this, &TorrentsPage::saveSettingsSoon);
     m_table->viewport()->installEventFilter(this);
-    m_fitName = fit;
     b->addWidget(m_table, 1);
     m_emptyText = new QLabel(m_table->viewport());
     m_emptyText->setObjectName(QStringLiteral("emptyText"));
@@ -463,11 +442,20 @@ QWidget* TorrentsPage::buildRight()
     connect(m_filterCombo, &QComboBox::currentIndexChanged, this, [this, filter] {
         filter->show = m_filterCombo->currentData().toString();
         filter->refilter();
+        m_s.torrentsShow = filter->show;
+        saveSettingsSoon();
+        updateEmptyText();
     });
-    connect(m_search, &QLineEdit::textChanged, this, [filter](const QString& t) {
+    connect(m_search, &QLineEdit::textChanged, this, [this, filter](const QString& t) {
         filter->text = t.trimmed();
         filter->refilter();
+        updateEmptyText();
     });
+    // Rows filtered in or out (also when the list sorts and filters again after an update): the empty text follows.
+    connect(m_filter, &QAbstractItemModel::layoutChanged, this, [this] { updateEmptyText(); });
+    connect(m_filter, &QAbstractItemModel::modelReset, this, [this] { updateEmptyText(); });
+    connect(m_filter, &QAbstractItemModel::rowsInserted, this, [this] { updateEmptyText(); });
+    connect(m_filter, &QAbstractItemModel::rowsRemoved, this, [this] { updateEmptyText(); });
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, &TorrentsPage::updateButtons);
     connect(m_table, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         const QModelIndex at = m_table->indexAt(pos);
@@ -702,9 +690,6 @@ void TorrentsPage::refresh()
         m_summary->setText(QStringLiteral("%1 · %2 downloading · ↓ %3 · ↑ %4")
                                .arg(core::fmt::countOf(list.size(), QStringLiteral("torrent"), QStringLiteral("torrents")), core::fmt::count(active),
                                     core::fmt::speed(double(down)), core::fmt::speed(double(up))));
-        m_emptyText->setText(list.isEmpty() ? (m_engine == m_lt ? QStringLiteral("No Torrents Yet") : QStringLiteral("No Torrents in qBittorrent")) : QString());
-        m_emptyText->setVisible(list.isEmpty());
-        m_emptyText->setGeometry(m_table->viewport()->rect());
         updateButtons();
         emit badgeChanged();
         emit refreshed();
@@ -806,12 +791,21 @@ void TorrentsPage::updateButtons()
     m_resumeBtn->setEnabled(m_connected && paused > 0);
     m_removeBtn->setEnabled(m_connected && !sel.isEmpty());
     m_stagingBtn->setEnabled(m_connected && sel.size() == 1);
-    if (!m_connected) {
-        m_emptyText->setText(builtin ? QStringLiteral("The Built-In Engine Is Stopped") : QStringLiteral("Not Connected to qBittorrent"));
-        m_emptyText->setVisible(true);
-        m_emptyText->setGeometry(m_table->viewport()->rect());
-    }
+    updateEmptyText();
     emit statusChanged();
+}
+
+void TorrentsPage::updateEmptyText()
+{
+    if (!m_emptyText) return;
+    const bool builtin = m_engine == m_lt;
+    QString text;
+    if (!m_connected) text = builtin ? QStringLiteral("The Built-In Engine Is Stopped") : QStringLiteral("Not Connected to qBittorrent");
+    else if (m_model->rowCount() == 0) text = builtin ? QStringLiteral("No Torrents Yet") : QStringLiteral("No Torrents in qBittorrent");
+    else if (m_filter->rowCount() == 0) text = QStringLiteral("No Torrents Match the Filters");
+    m_emptyText->setText(text);
+    m_emptyText->setVisible(!text.isEmpty());
+    m_emptyText->setGeometry(m_table->viewport()->rect());
 }
 
 QString TorrentsPage::badge() const
@@ -858,10 +852,7 @@ void TorrentsPage::showEvent(QShowEvent* e)
 
 bool TorrentsPage::eventFilter(QObject* watched, QEvent* e)
 {
-    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize) {
-        if (m_fitName) m_fitName();
-        m_emptyText->setGeometry(m_table->viewport()->rect());
-    }
+    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize) m_emptyText->setGeometry(m_table->viewport()->rect());
     return Page::eventFilter(watched, e);
 }
 
@@ -874,7 +865,12 @@ void TorrentsPage::hideEvent(QHideEvent* e)
 void TorrentsPage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }
 void TorrentsPage::setActivityShown(bool shown) { m_cards->setOpen(kActivity, shown); }
 bool TorrentsPage::activityShown() const { return m_cards->isOpen(kActivity); }
-void TorrentsPage::resetView() { m_cards->resetView(); }
+void TorrentsPage::resetView()
+{
+    m_cards->resetView();
+    m_filterCombo->setCurrentIndex(qMax(0, m_filterCombo->findData(m_s.torrentsShow)));
+    m_table->resetColumns();   // widths, order and sort as at the start; Name fills the list again
+}
 void TorrentsPage::focusSearch() { m_search->setFocus(); m_search->selectAll(); }
 void TorrentsPage::selectAll() { m_table->selectAll(); }
 void TorrentsPage::saveState() { m_s.torrentsTableState = m_table->horizontalHeader()->saveState(); }
