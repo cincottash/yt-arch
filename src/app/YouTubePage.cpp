@@ -9,6 +9,7 @@
 #include "core/Nfo.h"
 #include "core/YtDlpEngine.h"
 #include "SettingsDialog.h"
+#include "SlidingList.h"
 #include "Themes.h"
 #include "ThumbPreview.h"
 #include "VideoModel.h"
@@ -111,11 +112,24 @@ public:
     }
     void paint(QPainter* p, const QStyleOptionViewItem& o, const QModelIndex& i) const override
     {
+        const QPalette& pal = o.palette;
+        const QRect r = o.rect.adjusted(3, 2, -3, -2);
+        if (const auto* list = qobject_cast<const SlidingList*>(o.widget)) {
+            const QListWidgetItem* it = list->itemOf(i);
+            if (list->isSliding(it)) return;   // its picture is sliding to this place
+            if (list->isDragged(it)) {         // the place the dragged channel lands in
+                p->save();
+                p->setRenderHint(QPainter::Antialiasing);
+                p->setBrush(Qt::NoBrush);
+                p->setPen(QPen(pal.color(QPalette::Highlight), 2, Qt::DashLine));
+                p->drawRoundedRect(QRectF(r), 6, 6);
+                p->restore();
+                return;
+            }
+        }
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
-        const QPalette& pal = o.palette;
         const bool selected = o.state & QStyle::State_Selected;
-        const QRect r = o.rect.adjusted(3, 2, -3, -2);
         if (selected) {
             p->setPen(Qt::NoPen);
             p->setBrush(pal.color(QPalette::Highlight));
@@ -493,7 +507,7 @@ QWidget* YouTubePage::buildLeft()
     // CHANNELS
     m_channelsCard = makeCard(kChannels, &b);
     m_leftCol->addWidget(m_channelsCard, 1);
-    m_channelList = new QListWidget;
+    m_channelList = new SlidingList;   // channels are dragged into order, sliding as Red Dawn's cards do
     m_channelList->setItemDelegate(new ChannelDelegate(m_channelList));
     m_channelList->setMouseTracking(true);
     m_channelList->setMinimumHeight(3 * (m_channelList->fontMetrics().lineSpacing() * 2 + 16) + 10);   // three channels
@@ -506,6 +520,14 @@ QWidget* YouTubePage::buildLeft()
         showChannel();
     });
     connect(m_channelList, &QListWidget::customContextMenuRequested, this, &YouTubePage::channelMenu);
+    connect(m_channelList, &SlidingList::moved, this, [this](int from, int to) {
+        if (from < 0 || to < 0 || from >= m_channels.size() || to >= m_channels.size()) return;
+        m_channels.move(from, to);
+        refreshChannelList();
+        selectChannel(to);
+        saveChannelsSoon();
+        log(QStringLiteral("Moved %1 to place %2.").arg(m_channels.at(to)->name).arg(to + 1), true);
+    });
 
     // CHANNEL SETTINGS
     m_leftCol->addWidget(makeCard(kOptions, &b));
@@ -1050,6 +1072,8 @@ void YouTubePage::selectChannel(int index)
 void YouTubePage::refreshChannelList()
 {
     if (!m_channelList) return;
+    // While a channel is dragged the list's order is only a preview: it is filled again at the drop.
+    if (m_channelList->dragging()) return;
     const themes::Theme& t = themes::forChoice(m_s.theme);
     const QSignalBlocker block(m_channelList);
     const int keep = m_channelList->currentRow();

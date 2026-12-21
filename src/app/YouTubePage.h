@@ -23,6 +23,7 @@ class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class SlidingList;
 class QMenu;
 class QPlainTextEdit;
 class QProgressBar;
@@ -179,7 +180,7 @@ private:
     QLineEdit* m_urlEdit = nullptr;
     QPushButton* m_addBtn = nullptr;
     QLabel* m_addNote = nullptr;
-    QListWidget* m_channelList = nullptr;
+    SlidingList* m_channelList = nullptr;
     QFrame* m_channelsCard = nullptr;
     QWidget* m_optionsBody = nullptr;
     QLabel* m_optionsNote = nullptr;
