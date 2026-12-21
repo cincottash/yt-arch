@@ -9,7 +9,7 @@ one file to run on Windows.
 > and has been tested with real downloads; the rest is built and tested on test data, but not yet against a real
 > Jellyfin server. [Status](#status) says exactly what works.
 
-![The YouTube page: three channels on the left, the chosen channel's videos on the right with their upload dates, lengths, sizes and states, and the channel's own options below the list of channels](.github/screenshot.png)
+![The YouTube page: three channels on the left, the chosen channel's videos on the right with their type, upload dates, lengths, sizes and states, and the channel's own options below the list of channels](.github/screenshot.png)
 
 ## A quick look
 
@@ -62,8 +62,8 @@ one file to run on Windows.
 
 ## What it does
 
-- **YouTube:** paste a channel's link, tick the videos you want (videos, Shorts, live streams), choose the quality,
-  format, subtitles and naming, and download. Checks for new videos by itself, and can keep only the newest ones.
+- **YouTube:** paste a channel's link, choose what it includes (videos, Shorts, live streams) and tick the videos
+  you want, choose the quality, format, subtitles and naming, and download. Checks for new videos by itself, and can keep only the newest ones.
 - **Staging:** reads the folder your torrents download into, recognizes movies and episodes from their release
   names (with IMDb's own title list, kept on your PC), and makes Jellyfin-named copies in a Ready folder: hard links
   on the same drive, so they take no extra space and the originals keep seeding.
@@ -107,7 +107,10 @@ itself), **ffmpeg** and **Deno**. An ffmpeg already on your PC is used instead o
 2. In **Channel Settings**, choose where it goes (**Save To**, your Jellyfin library folder), the **Quality**,
    **Format** (MKV or MP4), **Naming**, **Subtitles** and **Sponsor Segments** (kept, marked as chapters, or cut,
    from SponsorBlock).
-3. Tick the videos you want, or use **Show** and **Uploaded** to narrow the list, then press **Start Download**.
+3. Choose what the channel includes with **Include**, above its videos: Videos, Shorts, Live Streams, **Shorts
+   Only** or **Everything**. Kinds left out are hidden and never downloaded (files already downloaded stay); the
+   **Type** column shows each video's kind.
+4. Tick the videos you want, or use **Uploaded** and the search box to narrow the list, then press **Start Download**.
 
 **Naming**, chosen per channel:
 
@@ -125,10 +128,11 @@ after the listing (about a minute for 100 Shorts); the list fills in as they com
 
 **Deleted a video?** The app notices when a downloaded video's file is gone from the library folder (at the start,
 when you pick a channel, when you come back to the window, or with **Refresh From Disk**): it's marked **Deleted**
-and unticked, so it isn't downloaded again unless you tick it. A file put back is found again.
+and unticked, so it isn't downloaded again unless you tick it. A file put back is found again. **Clear Status** (a
+right-click on selected videos) blanks a Failed, Unavailable or Deleted status.
 
-**Keeping channels up to date:** **Check for New Videos** finds new uploads; **Download New** (in Channel Settings)
-chooses which kinds are ticked by themselves. The Settings window can check every few hours while the app runs,
+**Keeping channels up to date:** **Check for New Videos** finds new uploads; those of the kinds a channel includes
+are ticked by themselves. The Settings window can check every few hours while the app runs,
 and `yt-arch --update-all` does a whole round without a window, for Windows Task Scheduler.
 
 **Members-only or age-restricted videos:** choose a browser you're signed in to YouTube with in

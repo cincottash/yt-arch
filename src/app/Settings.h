@@ -30,7 +30,6 @@ struct Settings {
     QString dataUnit = QStringLiteral("auto");    // auto, KB, MB, GB, TB
     QString speedUnit = QStringLiteral("auto");   // auto, KB/s, MB/s, Mbit/s
     int speedAverageSeconds = 10;                 // 5, 10, 30, 60: the download speed shown is averaged over this long
-    QStringList showKinds = {QStringLiteral("video"), QStringLiteral("short"), QStringLiteral("stream")};
     QString uploadedRange = QStringLiteral("any");   // any, week, month, year
     QByteArray geometry;
     QByteArray tableState;

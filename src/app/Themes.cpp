@@ -105,7 +105,7 @@ QToolButton#link:disabled { color: @muted; }
 QPlainTextEdit { background: @log_bg; border: 1px solid @border; border-radius: 6px;
     font-family: "Cascadia Mono", Consolas, monospace; font-size: 9pt; padding: 4px; }
 QTableView { background: @input; alternate-background-color: @log_bg; border: 1px solid @border; border-radius: 6px;
-    gridline-color: @border; selection-background-color: @accent; selection-color: @accent_text; }
+    gridline-color: @border; selection-background-color: @accent; selection-color: @accent_text; outline: none; }
 QTableView::item { padding: 2px 6px; }
 QHeaderView::section { background: @card; color: @muted; border: none;
     padding: 5px 6px 5px 10px; font-weight: 600; }

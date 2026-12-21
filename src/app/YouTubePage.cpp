@@ -65,6 +65,7 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <tuple>
 
 using core::Channel;
 using core::Status;
@@ -204,16 +205,6 @@ void selectData(QComboBox* c, const QString& value)
 {
     const int i = c->findData(value);
     c->setCurrentIndex(i < 0 ? 0 : i);
-}
-
-QString kindsText(const QList<QAction*>& acts, const QString& all, const QString& none)
-{
-    QStringList on;
-    for (const QAction* a : acts)
-        if (a->isChecked()) on << a->text();
-    if (on.size() == acts.size()) return all;
-    if (on.isEmpty()) return none;
-    return on.join(QStringLiteral(", "));
 }
 
 }  // namespace
@@ -531,24 +522,6 @@ QWidget* YouTubePage::buildLeft()
     for (QComboBox* c : {m_csQuality, m_csFormat, m_csNaming, m_csSubs, m_csSponsors})
         connect(c, &QComboBox::currentIndexChanged, this, &YouTubePage::channelOptionsChanged);
 
-    m_csNewBtn = new QToolButton;
-    m_csNewBtn->setObjectName(QStringLiteral("tool"));
-    m_csNewBtn->setPopupMode(QToolButton::InstantPopup);
-    m_csNewBtn->setToolTip(QStringLiteral("Kinds of uploads ticked by themselves when a check finds them, so they're "
-                                          "downloaded. Others are listed unticked."));
-    auto* newMenu = new StayOpenMenu(m_csNewBtn);
-    for (const auto& [key, label] : {QPair<QString, QString>{QStringLiteral("video"), QStringLiteral("Videos")},
-                                     {QStringLiteral("short"), QStringLiteral("Shorts")},
-                                     {QStringLiteral("stream"), QStringLiteral("Live Streams")}}) {
-        QAction* a = newMenu->addAction(label);
-        a->setCheckable(true);
-        a->setData(key);
-        m_csNewKinds << a;
-        connect(a, &QAction::toggled, this, &YouTubePage::channelOptionsChanged);
-    }
-    m_csNewBtn->setMenu(newMenu);
-    form->addRow(QStringLiteral("Download New"), m_csNewBtn);
-
     m_csKeep = new QCheckBox(QStringLiteral("Keep Only the Newest"));
     m_csKeep->setToolTip(QStringLiteral("Older videos of this channel are deleted from the library folder once newer ones "
                                         "are downloaded. Off: every video stays."));
@@ -629,35 +602,34 @@ QWidget* YouTubePage::buildRight()
     m_rightCol->addWidget(m_videosCard, 4);
     auto* bar = new QHBoxLayout;
     bar->setSpacing(8);
-    m_showBtn = new QToolButton;
-    m_showBtn->setObjectName(QStringLiteral("tool"));
-    m_showBtn->setPopupMode(QToolButton::InstantPopup);
-    m_showBtn->setToolTip(QStringLiteral("Which kinds of uploads the list shows. Hidden videos still download if they're ticked."));
-    auto* showMenu = new StayOpenMenu(m_showBtn);
+    // Include: the chosen channel's kinds of uploads. Kinds left out are hidden and never downloaded.
+    m_includeBtn = new QToolButton;
+    m_includeBtn->setObjectName(QStringLiteral("tool"));
+    m_includeBtn->setPopupMode(QToolButton::InstantPopup);
+    m_includeBtn->setToolTip(QStringLiteral("The kinds of uploads this channel includes: shown here and downloaded. Kinds "
+                                            "left out are hidden and never downloaded; files already downloaded stay."));
+    auto* includeMenu = new StayOpenMenu(m_includeBtn);
     for (const auto& [key, label] : {QPair<QString, QString>{QStringLiteral("video"), QStringLiteral("Videos")},
                                      {QStringLiteral("short"), QStringLiteral("Shorts")},
                                      {QStringLiteral("stream"), QStringLiteral("Live Streams")}}) {
-        QAction* a = showMenu->addAction(label);
+        QAction* a = includeMenu->addAction(label);
         a->setCheckable(true);
         a->setData(key);
-        a->setChecked(m_s.showKinds.contains(key));
-        m_showKinds << a;
+        m_includeKinds << a;
         connect(a, &QAction::toggled, this, [this] {
-            m_s.showKinds.clear();
-            for (const QAction* x : std::as_const(m_showKinds))
-                if (x->isChecked()) m_s.showKinds << x->data().toString();
-            m_filter->setKinds(m_s.showKinds);
-            updateShowButton();
-            updateSummary();
-            saveSettingsSoon();
+            QStringList kinds;
+            for (const QAction* x : std::as_const(m_includeKinds))
+                if (x->isChecked()) kinds << x->data().toString();
+            setIncluded(kinds);
         });
     }
-    showMenu->addSeparator();
-    showMenu->addAction(QStringLiteral("Show All"), this, [this] {
-        for (QAction* a : std::as_const(m_showKinds)) a->setChecked(true);
+    includeMenu->addSeparator();
+    m_includeOnlyShorts = includeMenu->addAction(QStringLiteral("Shorts Only"), this, [this] { setIncluded({QStringLiteral("short")}); });
+    m_includeAll = includeMenu->addAction(QStringLiteral("Everything"), this, [this] {
+        setIncluded({QStringLiteral("video"), QStringLiteral("short"), QStringLiteral("stream")});
     });
-    m_showBtn->setMenu(showMenu);
-    bar->addWidget(m_showBtn);
+    m_includeBtn->setMenu(includeMenu);
+    bar->addWidget(m_includeBtn);
     auto* upl = new QLabel(QStringLiteral("Uploaded"));
     bar->addWidget(upl);
     m_rangeCombo = choiceBox({{QStringLiteral("any"), QStringLiteral("Any Time")},
@@ -676,14 +648,14 @@ QWidget* YouTubePage::buildRight()
     m_filter = new VideoFilter(this);
     m_filter->setSourceModel(m_model);
     m_filter->setSortRole(VideoModel::SortRole);
-    m_filter->setKinds(m_s.showKinds);
+    m_filter->setKinds({});   // the chosen channel's Include (showChannel)
     m_filter->setRange(m_s.uploadedRange);
     m_table = new VideoTable;
     m_table->setModel(m_filter);
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     // Every column's width can be dragged and its heading moved. The Title column takes what's left of the list's
     // width (less the strip kept for the thumbnail) until its own edge is dragged.
-    m_table->setColumns({QStringLiteral("youtube"), {0, 110, 80, 90, 140}, VideoModel::Title, 200, 50, VideoModel::Uploaded,
+    m_table->setColumns({QStringLiteral("youtube"), {0, 64, 110, 80, 90, 140}, VideoModel::Title, 200, 50, VideoModel::Uploaded,
                          Qt::DescendingOrder},
                         &m_s.tableState, &m_s.tablesKeepWidths);
     connect(m_table, &ListTable::columnsChanged, this, &YouTubePage::saveSettingsSoon);
@@ -773,7 +745,7 @@ QWidget* YouTubePage::buildRight()
     b->addWidget(m_log, 1);
 
     m_rightCol->addStretch(0);
-    updateShowButton();
+    updateIncludeButton();
     return col;
 }
 
@@ -881,6 +853,8 @@ void YouTubePage::buildMenus()
     mirror(dl, QStringLiteral("S&top Download"), [this] { return m_stopBtn; });
     dl->addSeparator();
     m_retryAct = dl->addAction(QStringLiteral("Try &Failed Videos Again"), this, &YouTubePage::retryFailed);
+    m_clearStatusAct = dl->addAction(QStringLiteral("C&lear Status"), this, [this] { clearStatuses(selectedSourceRows()); });
+    m_clearStatusAct->setToolTip(QStringLiteral("The selected videos' Failed, Unavailable or Deleted goes blank. Downloaded stays."));
     dl->addSeparator();
     QMenu* after = dl->addMenu(QStringLiteral("&After Download"));
     m_afterGroup = new QActionGroup(this);
@@ -928,7 +902,33 @@ void YouTubePage::buildMenus()
         int failed = 0;
         for (const auto& ch : std::as_const(m_channels)) failed += ch->count(Status::Failed);
         menus::setAvailable(m_retryAct, failed > 0 && idle, !idle ? QStringLiteral("Stop the download first.") : QStringLiteral("No failed videos."));
+        int clearable = 0;
+        if (c)
+            for (int r : selectedSourceRows()) {
+                const Status s = c->videos.at(r).status;
+                clearable += s == Status::Failed || s == Status::Unavailable || s == Status::Deleted;
+            }
+        menus::setAvailable(m_clearStatusAct, clearable > 0,
+                            !c ? noChannel
+                               : selectedSourceRows().isEmpty() ? QStringLiteral("Select videos in the list first (Ctrl+A: all of them).")
+                                                                : QStringLiteral("None of the selected videos is Failed, Unavailable or Deleted."));
     });
+}
+
+void YouTubePage::clearStatuses(const QList<int>& rows)
+{
+    Channel* c = current();
+    if (!c) return;
+    int n = 0;
+    for (int r : rows)
+        if (r >= 0 && r < c->videos.size()) n += core::clearStatus(c->videos[r]);
+    if (n == 0) return;
+    m_model->refresh();
+    updateSummary();
+    refreshChannelList();
+    updateButtons();
+    saveChannelsSoon();
+    log(QStringLiteral("%1: status cleared for %2.").arg(c->name, core::fmt::countOf(n, QStringLiteral("video"), QStringLiteral("videos"))));
 }
 
 QString YouTubePage::whyNoChannel() const
@@ -991,6 +991,7 @@ void YouTubePage::applyLook()
     const themes::Theme& t = themes::forChoice(m_s.theme);
     m_model->setColors(QColor(t.c(QStringLiteral("ok"))), QColor(t.c(QStringLiteral("err"))), QColor(t.c(QStringLiteral("muted"))));
     refreshChannelList();
+    updateIncludeButton();   // its width follows the text size
 }
 
 bool YouTubePage::eventFilter(QObject* watched, QEvent* e)
@@ -1063,12 +1064,17 @@ void YouTubePage::refreshChannelList()
         QListWidgetItem* it = m_channelList->item(i);
         it->setText(c.name);
         it->setData(IdRole, c.id);
-        const int total = int(c.videos.size());
-        const int done = c.count(Status::Done);
+        // Of the kinds the channel includes: the Shorts it leaves out aren't "not downloaded yet".
+        int total = 0, done = 0, failed = 0;
+        for (const Video& v : c.videos) {
+            if (!c.options.includes(v.kind)) continue;
+            ++total;
+            done += v.status == Status::Done;
+            failed += v.status == Status::Failed && v.chosen;
+        }
         it->setData(LineRole, QStringLiteral("%1 of %2 downloaded")
                                   .arg(core::fmt::count(done), core::fmt::countOf(total, QStringLiteral("video"), QStringLiteral("videos"))));
         const int left = c.toDownload();
-        const int failed = c.count(Status::Failed);
         QString badge, tone;
         if (m_checking.contains(c.id)) {
             badge = QStringLiteral("Checking…");
@@ -1104,7 +1110,9 @@ void YouTubePage::showChannel()
     Channel* c = current();
     m_preview->hide();
     m_model->setChannel(c);
+    m_filter->setKinds(c ? c->options.newKinds : QStringList());
     m_videosTitle->setText(c ? kVideos + QStringLiteral(" · ") + c->name.toUpper() : kVideos);
+    updateIncludeButton();
     loadChannelOptions();
     updateSummary();
     updateEmptyText();
@@ -1124,8 +1132,6 @@ void YouTubePage::loadChannelOptions()
     selectData(m_csNaming, c->options.naming);
     selectData(m_csSubs, c->options.subtitles);
     selectData(m_csSponsors, c->options.sponsors);
-    for (QAction* a : std::as_const(m_csNewKinds)) a->setChecked(c->options.newKinds.contains(a->data().toString()));
-    m_csNewBtn->setText(kindsText(m_csNewKinds, QStringLiteral("All Kinds"), QStringLiteral("None")));
     m_csKeep->setChecked(c->options.keepNewest > 0);
     m_csKeepCount->setValue(c->options.keepNewest > 0 ? c->options.keepNewest : 50);
     m_loadingOptions = false;
@@ -1143,10 +1149,6 @@ void YouTubePage::channelOptionsChanged()
     c->options.naming = m_csNaming->currentData().toString();
     c->options.subtitles = m_csSubs->currentData().toString();
     c->options.sponsors = m_csSponsors->currentData().toString();
-    c->options.newKinds.clear();
-    for (const QAction* a : std::as_const(m_csNewKinds))
-        if (a->isChecked()) c->options.newKinds << a->data().toString();
-    m_csNewBtn->setText(kindsText(m_csNewKinds, QStringLiteral("All Kinds"), QStringLiteral("None")));
     c->options.keepNewest = m_csKeep->isChecked() ? m_csKeepCount->value() : 0;
     if (c->options.quality != oldQuality) {
         // The size estimates follow the quality (videos already downloaded keep theirs).
@@ -1606,12 +1608,13 @@ void YouTubePage::videoMenu(const QPoint& pos)
     Channel* c = current();
     if (!c) return;
     m_preview->hide();
-    int chosen = 0, done = 0, failed = 0;
+    int chosen = 0, done = 0, failed = 0, clearable = 0;
     for (int r : rows) {
         const Video* v = m_model->videoAt(r);
         chosen += v->chosen;
         done += v->status == Status::Done;
         failed += v->status == Status::Failed;
+        clearable += v->status == Status::Failed || v->status == Status::Unavailable || v->status == Status::Deleted;
     }
     const bool idle = m_queue->state() == core::DownloadQueue::State::Idle;
     QMenu m(this);
@@ -1639,6 +1642,8 @@ void YouTubePage::videoMenu(const QPoint& pos)
     });
     menus::setAvailable(again, (done + failed) > 0 && idle,
                         !idle ? QStringLiteral("Stop the download first.") : QStringLiteral("Only downloaded or failed videos can be downloaded again."));
+    m.addAction(m_clearStatusAct);
+    menus::setAvailable(m_clearStatusAct, clearable > 0, QStringLiteral("Only Failed, Unavailable and Deleted can be cleared."));
     m.addSeparator();
     const Video* first = m_model->videoAt(rows.first());
     const QString link = QStringLiteral("https://www.youtube.com/watch?v=") + first->id;
@@ -1721,7 +1726,19 @@ void YouTubePage::updateSummary()
     const int shown = m_filter->rowCount();
     QStringList parts;
     parts << core::fmt::countOf(total, QStringLiteral("video"), QStringLiteral("videos"));
-    if (shown != total) parts << QStringLiteral("%1 shown").arg(core::fmt::count(shown));
+    // The kinds Include leaves out, by name ("89 Shorts left out"), then what the filters hide of the rest.
+    QStringList out;
+    int included = total;
+    for (const auto& [kind, one, many] : {std::tuple{core::Kind::Video, "video", "videos"},
+                                          std::tuple{core::Kind::Short, "Short", "Shorts"},
+                                          std::tuple{core::Kind::Stream, "live stream", "live streams"}}) {
+        const int n = c->leftOut(kind);
+        if (n == 0) continue;
+        included -= n;
+        out << core::fmt::countOf(n, QString::fromLatin1(one), QString::fromLatin1(many));
+    }
+    if (!out.isEmpty()) parts << QStringLiteral("%1 left out").arg(out.join(QStringLiteral(" and ")));
+    if (shown != included) parts << QStringLiteral("%1 shown").arg(core::fmt::count(shown));
     parts << QStringLiteral("%1 chosen").arg(core::fmt::count(c->chosenCount()));
     parts << QStringLiteral("%1 downloaded").arg(core::fmt::count(c->count(Status::Done)));
     const int left = c->toDownload();
@@ -1739,26 +1756,65 @@ void YouTubePage::updateEmptyText()
     if (m_channels.isEmpty()) text = QStringLiteral("No Channels Added Yet");
     else if (!current()) text = QStringLiteral("No Channel Chosen");
     else if (current()->videos.isEmpty()) text = QStringLiteral("No Videos Found");
-    else if (m_filter->rowCount() == 0) text = QStringLiteral("No Videos Match the Filters");
+    else if (m_filter->rowCount() == 0) {
+        const Channel* c = current();
+        int included = 0;
+        for (const Video& v : c->videos) included += c->options.includes(v.kind);
+        text = included == 0 ? QStringLiteral("Every Video Is Left Out\nInclude, above the list, chooses which kinds are shown and downloaded.")
+                             : QStringLiteral("No Videos Match the Filters");
+    }
     m_emptyText->setText(text);
     m_emptyText->setVisible(!text.isEmpty());
     m_emptyText->setGeometry(m_table->viewport()->rect().adjusted(20, 20, -20, -20));
 }
 
-void YouTubePage::updateShowButton()
+void YouTubePage::updateIncludeButton()
 {
-    QStringList shown;
-    for (const QAction* a : std::as_const(m_showKinds))
-        if (a->isChecked()) shown << a->text();
-    QString text;
-    if (shown.size() == m_showKinds.size()) text = QStringLiteral("Show: All");
-    else if (shown.isEmpty()) text = QStringLiteral("Show: None");
-    else text = QStringLiteral("Show: %1").arg(shown.join(QStringLiteral(", ")));
-    m_showBtn->setText(text);
-    if (QMenu* m = m_showBtn->menu()) {
-        const QList<QAction*> acts = m->actions();
-        if (!acts.isEmpty()) acts.last()->setEnabled(shown.size() != m_showKinds.size());
+    // Wide enough for its text plus the menu arrow and the style's padding (its own size hint leaves the arrow out,
+    // and the text was cut short: "Include…Streams", 2026-12-20).
+    auto fit = [this] { m_includeBtn->setMinimumWidth(QFontMetrics(m_includeBtn->font()).horizontalAdvance(m_includeBtn->text()) + 48); };
+    const Channel* c = current();
+    m_includeBtn->setEnabled(c != nullptr);
+    if (!c) {
+        m_includeBtn->setText(QStringLiteral("Include"));
+        fit();
+        return;
     }
+    QStringList on;
+    for (QAction* a : std::as_const(m_includeKinds)) {
+        const QSignalBlocker b(a);
+        a->setChecked(c->options.newKinds.contains(a->data().toString()));
+        if (a->isChecked()) on << a->text();
+    }
+    QString text;
+    if (on.size() == m_includeKinds.size()) text = QStringLiteral("Include: Everything");
+    else if (on.isEmpty()) text = QStringLiteral("Include: Nothing");
+    else text = QStringLiteral("Include: %1").arg(on.join(QStringLiteral(", ")));
+    m_includeBtn->setText(text);
+    fit();
+    m_includeAll->setEnabled(on.size() != m_includeKinds.size());
+    m_includeOnlyShorts->setEnabled(c->options.newKinds != QStringList{QStringLiteral("short")});
+}
+
+void YouTubePage::setIncluded(const QStringList& kinds)
+{
+    Channel* c = current();
+    if (!c) return;
+    QStringList ordered;   // saved in the menu's order, whatever order they were ticked in
+    for (const QAction* a : std::as_const(m_includeKinds))
+        if (kinds.contains(a->data().toString())) ordered << a->data().toString();
+    if (ordered == c->options.newKinds) {
+        updateIncludeButton();
+        return;
+    }
+    core::setIncluded(*c, ordered);
+    m_filter->setKinds(c->options.newKinds);
+    m_model->refresh();
+    updateIncludeButton();
+    updateSummary();
+    refreshChannelList();
+    updateButtons();
+    saveChannelsSoon();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1848,7 +1904,8 @@ void YouTubePage::beginDownload()
             continue;
         }
         for (Video& v : c.videos) {
-            if (!v.chosen || v.status == Status::Done || v.status == Status::Unavailable) continue;
+            // A kind the channel leaves out (Include) is never downloaded, ticked or not.
+            if (!v.chosen || !c.options.includes(v.kind) || v.status == Status::Done || v.status == Status::Unavailable) continue;
             core::Job j;
             j.channelId = c.id;
             j.channelName = c.name;
@@ -1931,7 +1988,7 @@ void YouTubePage::retryFailed()
     int n = 0;
     for (const auto& c : std::as_const(m_channels))
         for (Video& v : c->videos)
-            if (v.status == Status::Failed) {
+            if (v.status == Status::Failed && c->options.includes(v.kind)) {
                 v.status = Status::None;
                 v.note.clear();
                 v.chosen = true;
@@ -2184,12 +2241,6 @@ void YouTubePage::resetView()
         const QSignalBlocker b(m_thumbsAct);
         m_thumbsAct->setChecked(m_s.showThumbnails);
     }
-    for (QAction* a : std::as_const(m_showKinds)) {
-        const QSignalBlocker b(a);
-        a->setChecked(true);
-    }
-    m_filter->setKinds(m_s.showKinds);
-    updateShowButton();
     selectData(m_rangeCombo, m_s.uploadedRange);
     applyPreviewRoom();
     m_table->resetColumns();   // widths, order and sort as at the start; Title fills the list again

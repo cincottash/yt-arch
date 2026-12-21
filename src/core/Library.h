@@ -41,7 +41,10 @@ struct ChannelOptions {
     QString folder;                       // the library folder; the channel gets its own folder inside it
     QString quality = QStringLiteral("1080");      // best, 2160, 1440, 1080, 720, 480, audio
     QString format = QStringLiteral("mkv");        // mkv, mp4
-    QStringList newKinds = {QStringLiteral("video")};   // kinds chosen by themselves when a check finds them
+    // The kinds the channel includes (Include above the video list): shown, ticked by themselves when a check finds
+    // them, and downloaded. Kinds left out are hidden and never downloaded, ticked or not. Saved as "new_kinds".
+    QStringList newKinds = {QStringLiteral("video")};
+    bool includes(Kind k) const { return newKinds.contains(kindKey(k)); }
     QString subtitles = QStringLiteral("en");      // none, en, all, or a language code
     QString sponsors = QStringLiteral("keep");     // keep, chapters, cut
     int keepNewest = 0;                   // 0: keep every video; N: only the newest N stay in the library
@@ -64,8 +67,9 @@ struct Channel {
     QDateTime lastChecked;
 
     int count(Status s) const;
-    int chosenCount() const;
-    int toDownload() const;               // chosen and not downloaded yet
+    int chosenCount() const;              // ticked, of the kinds the channel includes
+    int toDownload() const;               // ticked, included and not downloaded yet
+    int leftOut(Kind k) const;            // videos of a kind the channel doesn't include (0 if it does)
     qint64 bytesToDownload() const;
     Video* find(const QString& videoId);
     QString folder() const;               // the channel's own folder inside its library folder
@@ -89,6 +93,15 @@ int findExisting(Channel& c);
 // again by themselves. Nothing changes while the library folder can't be reached. Returns how many. Run it after
 // findExisting(), which finds a file that was moved or put back.
 int findMissing(Channel& c);
+
+// Include changed to these kinds: a kind turned on ticks its videos that aren't downloaded yet (not the ones deleted
+// by hand or unavailable), a kind turned off unticks its videos not downloaded (files already there stay). Returns
+// how many videos changed.
+int setIncluded(Channel& c, const QStringList& kinds);
+
+// Clear Status: a failed, unavailable or deleted video goes back to no status (and no note). Downloaded,
+// waiting and downloading ones keep theirs. Returns whether it changed.
+bool clearStatus(Video& v);
 
 // The outcome of one download.
 struct Outcome {

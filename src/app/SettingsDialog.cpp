@@ -336,9 +336,10 @@ QWidget* SettingsDialog::newChannelsPage()
     v->addLayout(form);
 
     v->addSpacing(6);
-    v->addWidget(heading(QStringLiteral("NEW UPLOADS")));
-    v->addWidget(note(QStringLiteral("Kinds of uploads ticked by themselves when a check finds them. Others are listed, "
-                                     "unticked.")));
+    v->addWidget(heading(QStringLiteral("INCLUDE")));
+    v->addWidget(note(QStringLiteral("Kinds of uploads a new channel includes: shown in its list and downloaded. Kinds "
+                                     "left out are hidden and never downloaded. Each channel's own Include is above "
+                                     "its video list.")));
     for (const auto& [key, label] : {QPair<QString, QString>{QStringLiteral("video"), QStringLiteral("Videos")},
                                      {QStringLiteral("short"), QStringLiteral("Shorts")},
                                      {QStringLiteral("stream"), QStringLiteral("Live Streams")}}) {

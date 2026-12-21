@@ -67,10 +67,11 @@ void fields(Settings& s, F&& f)
     f("speed_unit", s.speedUnit);
     f("speed_average_seconds", s.speedAverageSeconds);
     f("shortcuts", s.shortcuts);
-    f("show_kinds", s.showKinds);
+    // The kinds shown are each channel's Include now (ChannelOptions); "show_kinds" is no longer read.
     f("uploaded_range", s.uploadedRange);
     f("geometry", s.geometry);
-    f("table_state", s.tableState);
+    // The video list's layout: "table_state" held it before the Type column; that layout no longer fits the columns.
+    f("video_table_state", s.tableState);
     f("selected_channel", s.selectedChannel);
     f("transfer_table_state", s.transferTableState);
     f("network_devices_table_state", s.networkDevicesTableState);
@@ -197,7 +198,6 @@ void Settings::resetView()
     dataUnit = d.dataUnit;
     speedUnit = d.speedUnit;
     speedAverageSeconds = d.speedAverageSeconds;
-    showKinds = d.showKinds;
     uploadedRange = d.uploadedRange;
     tableState.clear();
     transferTableState.clear();

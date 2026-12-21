@@ -12,7 +12,9 @@
 class VideoModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum Column { Title, Uploaded, Length, Size, State, ColumnCount };
+    // Type: Video, Short or Live. (Added after the first release: the list's saved layout has its own settings key,
+    // "video_table_state", since the columns changed places.)
+    enum Column { Title, Type, Uploaded, Length, Size, State, ColumnCount };
     enum Role { SortRole = Qt::UserRole + 1, KindRole, DateRole, IdRole };
 
     using QAbstractTableModel::QAbstractTableModel;
@@ -38,6 +40,7 @@ signals:
 
 private:
     QString statusText(const core::Video& v) const;
+    static QString typeText(core::Kind k);      // the Type column: Video, Short, Live
     QStringList currentIds() const;
     core::Channel* m_ch = nullptr;
     QStringList m_ids;                          // the videos the rows show, in order (as of the last reset)
