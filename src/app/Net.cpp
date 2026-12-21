@@ -113,52 +113,56 @@ void Net::jellyfinRefresh(const QString& server, const QString& key, std::functi
 namespace secrets {
 
 #ifdef Q_OS_WIN
-static const wchar_t* kTarget = L"yt-arch/jellyfin-api-key";
+static std::wstring target(const QString& name) { return (QStringLiteral(APP_NAME "/") + name).toStdWString(); }
 
-bool save(const QString& value)
+bool save(const QString& name, const QString& value)
 {
     const QByteArray blob = value.toUtf8();
+    const std::wstring t = target(name);
     CREDENTIALW c{};
     c.Type = CRED_TYPE_GENERIC;
-    c.TargetName = const_cast<wchar_t*>(kTarget);
+    c.TargetName = const_cast<wchar_t*>(t.c_str());
     c.CredentialBlobSize = DWORD(blob.size());
     c.CredentialBlob = reinterpret_cast<LPBYTE>(const_cast<char*>(blob.data()));
     c.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    c.UserName = const_cast<wchar_t*>(L"yt-arch");
+    c.UserName = const_cast<wchar_t*>(L"" APP_NAME);
     return CredWriteW(&c, 0);
 }
 
-QString load()
+QString load(const QString& name)
 {
     PCREDENTIALW c = nullptr;
-    if (!CredReadW(kTarget, CRED_TYPE_GENERIC, 0, &c)) return {};
+    if (!CredReadW(target(name).c_str(), CRED_TYPE_GENERIC, 0, &c)) return {};
     const QString v = QString::fromUtf8(reinterpret_cast<const char*>(c->CredentialBlob), int(c->CredentialBlobSize));
     CredFree(c);
     return v;
 }
 
-void remove() { CredDeleteW(kTarget, CRED_TYPE_GENERIC, 0); }
+void remove(const QString& name) { CredDeleteW(target(name).c_str(), CRED_TYPE_GENERIC, 0); }
 QString where() { return QStringLiteral("Windows Credential Manager"); }
 #else
-static QString file() { return QDir(appdata::folder()).filePath(QStringLiteral("jellyfin-key")); }
-
-bool save(const QString& value)
+static QString file(const QString& name)
 {
-    QSaveFile f(file());
+    return QDir(appdata::folder()).filePath(QStringLiteral("secret-") + QString::fromLatin1(name.toUtf8().toHex()));
+}
+
+bool save(const QString& name, const QString& value)
+{
+    QSaveFile f(file(name));
     if (!f.open(QIODevice::WriteOnly)) return false;
     f.write(value.toUtf8());
     if (!f.commit()) return false;
-    QFile::setPermissions(file(), QFile::ReadOwner | QFile::WriteOwner);
+    QFile::setPermissions(file(name), QFile::ReadOwner | QFile::WriteOwner);
     return true;
 }
 
-QString load()
+QString load(const QString& name)
 {
-    QFile f(file());
+    QFile f(file(name));
     return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).trimmed() : QString();
 }
 
-void remove() { QFile::remove(file()); }
+void remove(const QString& name) { QFile::remove(file(name)); }
 QString where() { return QStringLiteral("a file in the app data folder that only this user can read"); }
 #endif
 

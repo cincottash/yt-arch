@@ -70,6 +70,12 @@ target_include_directories(app PRIVATE src)
 target_compile_definitions(app PRIVATE
     APP_NAME="${APP_NAME}" APP_ORG="${APP_ORG}" APP_VERSION="${APP_VERSION}")
 target_link_libraries(app PRIVATE Qt6::Widgets Qt6::Svg Qt6::Network Qt6::Sql ZLIB::ZLIB)
+# SSH and SFTP (libssh2, with OpenSSL's libcrypto) for the Server, Transfer and Console pages; libvterm for the
+# Console's terminal. In the static build the linker takes their .a files.
+target_link_libraries(app PRIVATE vterm ssh2 crypto)
+if(WIN32)
+    target_link_libraries(app PRIVATE ws2_32 crypt32 bcrypt)
+endif()
 
 if(STATIC_BUILD)
     # Only the image plugins the app uses: SVG for icons and style-sheet images, JPEG for video thumbnails.

@@ -3,6 +3,9 @@
 #pragma once
 
 #include "core/Library.h"
+#include "core/Ssh.h"
+
+#include <QList>
 
 #include <QByteArray>
 #include <QString>
@@ -60,6 +63,21 @@ struct Settings {
     bool imdbInFolders = true;           // "[imdbid-tt...]" in folder names
     bool stagingSubtitles = true;        // subtitles go along
     QByteArray stagingTableState;
+
+    // Servers (Server page; passwords and passphrases in the credential store)
+    QList<core::SshProfile> servers;
+    QString currentServer;               // by name
+    QString serverPath;                  // the folder last open on the Server page
+    QByteArray serverTableState;
+
+    // Transfer (its own page)
+    QString transferFrom;                // empty: the Ready folder
+    QString transferTarget = QStringLiteral("server");   // server, folder
+    QString transferServer;              // by name
+    QString transferTo;                  // the folder on the server, or a local / mounted folder
+    QString transferMethod = QStringLiteral("rsync");    // rsync (through WSL), sftp
+    bool transferRemoveAfter = false;    // take the sent files out of the Ready folder
+    QStringList transferLeftCards, transferRightCards, serverLeftCards, serverRightCards;
 
     // YouTube sign-in and tools (Settings window)
     QString cookiesBrowser = QStringLiteral("none");   // none, firefox, chrome, edge, brave, vivaldi, opera

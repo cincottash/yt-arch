@@ -25,7 +25,8 @@ class YouTubePage;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, QWidget* parent = nullptr);
+    // more: the other pages (Server, Transfer, Console...), placed in the sidebar by their key.
+    MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, const QList<Page*>& more = {}, QWidget* parent = nullptr);
     ~MainWindow() override;
 
     YouTubePage* youtube() const { return m_youtube; }

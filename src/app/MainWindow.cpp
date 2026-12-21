@@ -137,7 +137,7 @@ const Planned kPages[] = {
 
 }  // namespace
 
-MainWindow::MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, QWidget* parent)
+MainWindow::MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, const QList<Page*>& more, QWidget* parent)
     : QMainWindow(parent), m_s(s), m_youtube(youtube), m_staging(staging)
 {
     for (Qt::UIEffect e : {Qt::UI_AnimateMenu, Qt::UI_FadeMenu, Qt::UI_AnimateCombo, Qt::UI_AnimateTooltip, Qt::UI_FadeTooltip})
@@ -169,11 +169,13 @@ MainWindow::MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, 
     v->addWidget(body, 1);
     setCentralWidget(central);
 
+    QList<Page*> all = {m_youtube, m_staging};
+    all << more;
     for (int i = 0; i < m_sidebar->count(); ++i) {
         QListWidgetItem* it = m_sidebar->item(i);
         const QString key = it->data(KeyRole).toString();
-        if (key == QLatin1String("youtube")) addPage(m_youtube, it);
-        else if (key == QLatin1String("staging")) addPage(m_staging, it);
+        for (Page* p : std::as_const(all))
+            if (p && p->key() == key) addPage(p, it);
     }
     buildMenus();
     connect(m_sidebar, &QListWidget::currentRowChanged, this, [this] { pageChanged(); });

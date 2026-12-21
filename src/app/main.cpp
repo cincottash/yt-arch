@@ -1,5 +1,8 @@
 #include "AppData.h"
+#include "ConsolePage.h"
 #include "MainWindow.h"
+#include "ServerPage.h"
+#include "TransferPage.h"
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "StagingPage.h"
@@ -26,6 +29,22 @@
 #include <cstdio>
 
 namespace {
+
+// The pages that work with servers, made and connected to each other: the Server page's list feeds Transfer and
+// Console, and its Open Console Here opens a Console tab.
+QList<Page*> serverPages(Settings& s, MainWindow** window)
+{
+    auto* server = new ServerPage(s);
+    auto* transfer = new TransferPage(s);
+    auto* console = new ConsolePage(s);
+    QObject::connect(server, &ServerPage::serversChanged, transfer, &TransferPage::serversChanged);
+    QObject::connect(server, &ServerPage::serversChanged, console, &ConsolePage::serversChanged);
+    QObject::connect(server, &ServerPage::openConsole, console, [console, window](const core::SshProfile& p, const QString& folder) {
+        console->openSession(p, folder);
+        if (*window) (*window)->showPage(QStringLiteral("console"));
+    });
+    return {transfer, server, console};
+}
 
 // The made-up channels are saved to the library folder of the settings, or to the system's Videos folder.
 core::ChannelOptions sampleDefaults(const Settings& s)
@@ -87,7 +106,18 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     auto* youtube = new YouTubePage(s, &engine, nullptr);
     auto* stagingPage = new StagingPage(s);
     stagingPage->setImdbFolderForTests(QDir(tmp.path()).filePath(QStringLiteral("no-imdb")));
-    MainWindow w(s, youtube, stagingPage);
+    core::SshProfile example;   // a server to show in pictures (never connected)
+    example.name = QStringLiteral("Media Server");
+    example.host = QStringLiteral("media.local");
+    example.user = QStringLiteral("jellyfin");
+    example.mediaFolder = QStringLiteral("/srv/media");
+    s.servers << example;
+    s.currentServer = example.name;
+    s.transferServer = example.name;
+    MainWindow* wp = nullptr;
+    const QList<Page*> more = serverPages(s, &wp);
+    MainWindow w(s, youtube, stagingPage, more);
+    wp = &w;
     w.setAttribute(Qt::WA_DontShowOnScreen);
     youtube->setChannels(core::sampleChannels(sampleDefaults(s)));
     if (cli.isSet(QStringLiteral("channel"))) youtube->selectChannel(cli.value(QStringLiteral("channel")).toInt());
@@ -160,8 +190,7 @@ int main(int argc, char* argv[])
     if (cli.isSet(QStringLiteral("check-sqlite"))) {
         const bool ok = QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"));
         QFile out;
-        out.open(stdout, QIODevice::WriteOnly);
-        out.write(ok ? "yes\n" : "no\n");
+        if (out.open(stdout, QIODevice::WriteOnly)) out.write(ok ? "yes\n" : "no\n");
         return ok ? 0 : 1;
     }
     if (cli.isSet(QStringLiteral("screenshot"))) return screenshot(app, cli);
@@ -209,7 +238,10 @@ int main(int argc, char* argv[])
 
     auto* youtube = new YouTubePage(settings, engine, sample ? nullptr : &tools);
     auto* staging = new StagingPage(settings);
-    MainWindow w(settings, youtube, staging);
+    MainWindow* wp = nullptr;
+    const QList<Page*> more = serverPages(settings, &wp);
+    MainWindow w(settings, youtube, staging, more);
+    wp = &w;
     if (sample) youtube->setChannels(core::sampleChannels(sampleDefaults(settings)));
     else youtube->setChannels(core::loadChannels(QDir(appdata::folder()).filePath(QStringLiteral("channels.json")), settings.defaults));
     w.show();

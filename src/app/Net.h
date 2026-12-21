@@ -36,8 +36,13 @@ private:
 // The Jellyfin API key: Windows Credential Manager on Windows; elsewhere a file in the app data folder that only
 // the user can read (and the Activity log says so).
 namespace secrets {
-bool save(const QString& value);
-QString load();
-void remove();
+// name: what the secret is for ("jellyfin-api-key", "ssh/Media Server").
+bool save(const QString& name, const QString& value);
+QString load(const QString& name);
+void remove(const QString& name);
+// The Jellyfin API key.
+inline bool save(const QString& value) { return save(QStringLiteral("jellyfin-api-key"), value); }
+inline QString load() { return load(QStringLiteral("jellyfin-api-key")); }
+inline void remove() { remove(QStringLiteral("jellyfin-api-key")); }
 QString where();
 }  // namespace secrets

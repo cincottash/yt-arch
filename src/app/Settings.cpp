@@ -26,6 +26,19 @@ void fields(Settings& s, F&& f)
     f("imdb_in_folders", s.imdbInFolders);
     f("staging_subtitles", s.stagingSubtitles);
     f("staging_table_state", s.stagingTableState);
+    f("current_server", s.currentServer);
+    f("server_path", s.serverPath);
+    f("server_table_state", s.serverTableState);
+    f("transfer_from", s.transferFrom);
+    f("transfer_target", s.transferTarget);
+    f("transfer_server", s.transferServer);
+    f("transfer_to", s.transferTo);
+    f("transfer_method", s.transferMethod);
+    f("transfer_remove_after", s.transferRemoveAfter);
+    f("transfer_left_cards", s.transferLeftCards);
+    f("transfer_right_cards", s.transferRightCards);
+    f("server_left_cards", s.serverLeftCards);
+    f("server_right_cards", s.serverRightCards);
     f("detailed_log", s.detailedLog);
     f("always_on_top", s.alwaysOnTop);
     f("show_thumbnails", s.showThumbnails);
@@ -93,6 +106,13 @@ bool Settings::load(const QString& path)
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
     fields(*this, [&](const char* k, auto& v) { get(o, k, v); });
     defaults = core::ChannelOptions::fromJson(o.value(QLatin1String("channel_defaults")).toObject(), core::ChannelOptions());
+    servers.clear();
+    for (const QJsonValue& v : o.value(QLatin1String("servers")).toArray()) {
+        const core::SshProfile p = core::SshProfile::fromJson(v.toObject());
+        if (!p.name.isEmpty()) servers << p;
+    }
+    pick(transferTarget, {QStringLiteral("server"), QStringLiteral("folder")}, QStringLiteral("server"));
+    pick(transferMethod, {QStringLiteral("rsync"), QStringLiteral("sftp")}, QStringLiteral("rsync"));
     // Keep values sane even if the file was edited by hand.
     const Settings d;
     windowOpacity = qBound(30, windowOpacity, 100);
@@ -115,6 +135,9 @@ bool Settings::save(const QString& path) const
     QJsonObject o;
     fields(const_cast<Settings&>(*this), [&](const char* k, auto& v) { put(o, k, v); });
     o[QLatin1String("channel_defaults")] = defaults.toJson();
+    QJsonArray list;
+    for (const core::SshProfile& p : servers) list.append(p.toJson());
+    o[QLatin1String("servers")] = list;
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) return false;
     f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
@@ -131,6 +154,8 @@ void Settings::resetView()
     stagingLeftCards = d.stagingLeftCards;
     stagingRightCards = d.stagingRightCards;
     stagingTableState.clear();
+    serverTableState.clear();
+    transferLeftCards = transferRightCards = serverLeftCards = serverRightCards = QStringList();
     lockCards = d.lockCards;
     detailedLog = d.detailedLog;
     alwaysOnTop = d.alwaysOnTop;
