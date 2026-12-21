@@ -531,6 +531,11 @@ void ServerPage::connectCurrent()
         QString start = !m_s.serverPath.isEmpty() ? m_s.serverPath : p.mediaFolder;
         if (start.isEmpty()) start = QStringLiteral(".");
         openFolder(start);
+    }, [this](const core::SshProfile& np) {   // Set Up Key Sign-In ran: the server's settings changed
+        storeServer(m_s.servers, np);
+        saveSettingsSoon();
+        refreshServerList();
+        log(QStringLiteral("Key sign-in set up for %1: no password is needed from now on.").arg(np.name));
     });
 }
 

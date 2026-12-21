@@ -111,6 +111,61 @@ QString& alsoTrustedFile()
 
 void SshSession::setAlsoTrusted(const QString& knownHostsFile) { alsoTrustedFile() = knownHostsFile; }
 
+namespace {
+// The server offers several keys (Ed25519, ECDSA, RSA) and libssh2 picks one by its own order. A key known for this
+// address in a known_hosts file is asked for first, as OpenSSH does: otherwise the server's ECDSA key was checked
+// against the Ed25519 one OpenSSH had trusted, and a known server counted as new (2026-12-21).
+void preferKnownHostKeys(LIBSSH2_SESSION* s, const QStringList& files, const QString& host, int port)
+{
+    const QByteArray plain = host.toUtf8();
+    const QByteArray bracketed = QStringLiteral("[%1]:%2").arg(host).arg(port).toUtf8();
+    QStringList known;
+    for (const QString& file : files) {
+        if (file.isEmpty() || !QFileInfo::exists(file)) continue;
+        LIBSSH2_KNOWNHOSTS* kh = libssh2_knownhost_init(s);
+        if (!kh) continue;
+        const QByteArray f = QFile::encodeName(file);
+        if (libssh2_knownhost_readfile(kh, f.constData(), LIBSSH2_KNOWNHOST_FILE_OPENSSH) >= 0) {
+            libssh2_knownhost* entry = nullptr;
+            libssh2_knownhost* prev = nullptr;
+            while (libssh2_knownhost_get(kh, &entry, prev) == 0) {
+                prev = entry;
+                if (!entry->name) continue;   // a hashed name: can't be read back
+                const QByteArray name(entry->name);
+                if (name != (port == 22 ? plain : bracketed)) continue;
+                QStringList names;
+                switch (entry->typemask & LIBSSH2_KNOWNHOST_KEY_MASK) {
+                case LIBSSH2_KNOWNHOST_KEY_ED25519: names << QStringLiteral("ssh-ed25519"); break;
+                case LIBSSH2_KNOWNHOST_KEY_ECDSA_256: names << QStringLiteral("ecdsa-sha2-nistp256"); break;
+                case LIBSSH2_KNOWNHOST_KEY_ECDSA_384: names << QStringLiteral("ecdsa-sha2-nistp384"); break;
+                case LIBSSH2_KNOWNHOST_KEY_ECDSA_521: names << QStringLiteral("ecdsa-sha2-nistp521"); break;
+                case LIBSSH2_KNOWNHOST_KEY_SSHRSA:
+                    names << QStringLiteral("rsa-sha2-512") << QStringLiteral("rsa-sha2-256") << QStringLiteral("ssh-rsa");
+                    break;
+                default: break;
+                }
+                for (const QString& n : names)
+                    if (!known.contains(n)) known << n;
+            }
+        }
+        libssh2_knownhost_free(kh);
+    }
+    if (known.isEmpty()) return;
+    const char** algs = nullptr;
+    const int n = libssh2_session_supported_algs(s, LIBSSH2_METHOD_HOSTKEY, &algs);
+    if (n <= 0 || !algs) return;
+    QStringList supported;
+    for (int i = 0; i < n; ++i) supported << QString::fromLatin1(algs[i]);
+    libssh2_free(s, algs);
+    QStringList order;
+    for (const QString& k : std::as_const(known))
+        if (supported.contains(k)) order << k;
+    for (const QString& k : std::as_const(supported))
+        if (!order.contains(k)) order << k;
+    if (!order.isEmpty()) libssh2_session_method_pref(s, LIBSSH2_METHOD_HOSTKEY, order.join(QLatin1Char(',')).toLatin1().constData());
+}
+}  // namespace
+
 SshSession::SshSession() { initOnce(); }
 
 SshSession::~SshSession() { disconnect(); }
@@ -191,6 +246,7 @@ bool SshSession::connect(const SshProfile& p, const QString& secret, const QStri
     if (!m_session) return fail(QStringLiteral("SSH couldn't start."));
     libssh2_session_set_blocking(m_session, 1);
     libssh2_session_set_timeout(m_session, 30000);
+    preferKnownHostKeys(m_session, {knownHostsFile, alsoTrustedFile()}, p.host, p.port);
     if (libssh2_session_handshake(m_session, libssh2_socket_t(m_socket)) != 0)
         return fail(QStringLiteral("SSH didn't start: %1").arg(lastError(m_session)));
     size_t keyLen = 0;
@@ -284,6 +340,9 @@ bool SshSession::connect(const SshProfile& p, const QString& secret, const QStri
         const QByteArray pass = secret.toUtf8();
         ok = libssh2_userauth_publickey_fromfile_ex(m_session, user.constData(), unsigned(user.size()), nullptr, kf.constData(),
                                                     pass.isEmpty() ? nullptr : pass.constData()) == 0;
+        // A saved secret that isn't this key's (a password typed into Key Passphrase): the key may have none.
+        if (!ok && !pass.isEmpty())
+            ok = libssh2_userauth_publickey_fromfile_ex(m_session, user.constData(), unsigned(user.size()), nullptr, kf.constData(), nullptr) == 0;
         if (!ok) return fail(QStringLiteral("The server didn't accept the key %1: %2").arg(QDir::toNativeSeparators(keyFile), lastError(m_session)));
     }
     return true;

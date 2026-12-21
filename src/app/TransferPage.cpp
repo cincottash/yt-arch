@@ -727,6 +727,11 @@ void TransferPage::startSftp()
             done(errors.isEmpty() && !*stop, *stop ? QStringLiteral("Stopped.") : errors.isEmpty() ? QString() : QStringLiteral("Some files couldn't be sent."), false);
             m_conn->close();
         });
+    }, [this, self](const core::SshProfile& np) {   // Set Up Key Sign-In ran: the server's settings changed
+        if (!self) return;
+        storeServer(m_s.servers, np);
+        saveSettingsSoon();
+        log(QStringLiteral("Key sign-in set up for %1.").arg(np.name));
     });
 }
 
