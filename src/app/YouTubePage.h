@@ -131,7 +131,8 @@ private:
     void setChosen(const QList<int>& rows, bool on);
     void videoMenu(const QPoint& pos);
     void showPreview(int proxyRow);
-    void fitTitleColumn();
+    void applyPreviewRoom();               // the free strip right of the columns, while thumbnails are shown
+    int previewWidth() const;
     void updateSummary();
     void updateEmptyText();
     void updateShowButton();
@@ -233,7 +234,6 @@ private:
 
     QHash<QString, Card> m_cards;
     CardMover* m_mover = nullptr;
-    bool m_fittingColumns = false;
     QTimer m_saveTimer;
     QTimer m_uiTimer;                      // the Progress card, while a download runs
     QTimer m_autoCheckTimer;

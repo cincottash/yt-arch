@@ -107,8 +107,10 @@ QPlainTextEdit { background: @log_bg; border: 1px solid @border; border-radius: 
 QTableView { background: @input; alternate-background-color: @log_bg; border: 1px solid @border; border-radius: 6px;
     gridline-color: @border; selection-background-color: @accent; selection-color: @accent_text; }
 QTableView::item { padding: 2px 6px; }
-QHeaderView::section { background: @card; color: @muted; border: none; border-bottom: 1px solid @border;
+QHeaderView::section { background: @card; color: @muted; border: none;
     padding: 5px 6px 5px 10px; font-weight: 600; }
+/* The line under the headings is the header's own, so it reaches past the last column too. */
+QHeaderView { background: @card; border: none; border-bottom: 1px solid @border; }
 QTableCornerButton::section { background: @card; border: none; }
 QLabel#pill { border-radius: 11px; padding: 3px 12px; font-weight: 600; }
 QLabel#pill[tone="ok"] { color: @ok; background: @ok_bg; }

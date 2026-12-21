@@ -3,6 +3,7 @@
 #include "AppData.h"
 #include "CardMover.h"
 #include "FileDialogs.h"
+#include "ListTable.h"
 #include "Themes.h"
 #include "core/Format.h"
 #include "core/Imdb.h"
@@ -262,6 +263,7 @@ QVariant StagingModel::headerData(int section, Qt::Orientation o, int role) cons
         }
     }
     if (role == Qt::TextAlignmentRole) return int(Qt::AlignLeft | Qt::AlignVCenter);
+    if (role == Qt::InitialSortOrderRole) return int(Qt::AscendingOrder);   // names A to Z, states as listed
     return {};
 }
 
@@ -553,6 +555,7 @@ QWidget* StagingPage::buildRight()
     m_showCombo->addItem(QStringLiteral("Show: Needs a Match"), QStringLiteral("needs"));
     m_showCombo->addItem(QStringLiteral("Show: To Add"), QStringLiteral("ready"));
     m_showCombo->addItem(QStringLiteral("Show: In Ready Folder"), QStringLiteral("done"));
+    m_showCombo->setCurrentIndex(qMax(0, m_showCombo->findData(m_s.stagingShow)));
     bar->addWidget(m_showCombo);
     m_search = new QLineEdit;
     m_search->setPlaceholderText(QStringLiteral("Search Files and Matches"));
@@ -564,34 +567,18 @@ QWidget* StagingPage::buildRight()
     m_filter = new StagingFilter(this);
     m_filter->setSourceModel(m_model);
     m_filter->setSortRole(StagingModel::SortRole);
-    m_table = new QTableView;
+    m_filter->setShow(m_s.stagingShow);
+    m_table = new ListTable;
     m_table->setModel(m_filter);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_table->setAlternatingRowColors(true);
-    m_table->setShowGrid(false);
-    m_table->setWordWrap(false);
-    m_table->setSortingEnabled(true);
-    m_table->sortByColumn(StagingModel::File, Qt::AscendingOrder);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(30);
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setMinimumHeight(170);
-    // Every column can be made wider or narrower; New Name takes what's left when the window or another column
-    // changes size. Long paths are shortened in the middle, where they say the least.
+    // Every column can be made wider or narrower and moved; New Name takes what's left of the width until its own
+    // edge is dragged. Long paths are shortened in the middle, where they say the least.
     m_table->setTextElideMode(Qt::ElideMiddle);
-    QHeaderView* hh = m_table->horizontalHeader();
-    hh->setSectionResizeMode(QHeaderView::Interactive);
-    hh->setStretchLastSection(false);
-    hh->setMinimumSectionSize(60);
-    hh->resizeSection(StagingModel::File, 250);
-    hh->resizeSection(StagingModel::Match, 240);
-    hh->resizeSection(StagingModel::State, 150);
-    if (!m_s.stagingTableState.isEmpty()) hh->restoreState(m_s.stagingTableState);
-    connect(hh, &QHeaderView::sectionResized, this, [this](int section, int, int) {
-        if (!m_fitting && section != StagingModel::NewName) fitNewName();
-    });
+    m_table->setColumns({QStringLiteral("staging"), {250, 240, 0, 150}, StagingModel::NewName, 220, 60, StagingModel::File,
+                         Qt::AscendingOrder},
+                        &m_s.stagingTableState, &m_s.tablesKeepWidths);
+    connect(m_table, &ListTable::columnsChanged, this, &StagingPage::saveSettingsSoon);
     m_table->viewport()->installEventFilter(this);
     b->addWidget(m_table, 1);
     m_emptyText = new QLabel(m_table->viewport());
@@ -604,8 +591,10 @@ QWidget* StagingPage::buildRight()
     m_summary->setWordWrap(true);
     b->addWidget(m_summary);
     connect(m_showCombo, &QComboBox::currentIndexChanged, this, [this] {
-        m_filter->setShow(m_showCombo->currentData().toString());
+        m_s.stagingShow = m_showCombo->currentData().toString();
+        m_filter->setShow(m_s.stagingShow);
         updateSummary();
+        saveSettingsSoon();
     });
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString& t) {
         m_filter->setText(t);
@@ -1330,33 +1319,15 @@ void StagingPage::resetView()
     m_mover->applyOrder(QStringLiteral("left"), {});
     m_mover->applyOrder(QStringLiteral("right"), {});
     updateStretch();
-    m_showCombo->setCurrentIndex(0);
-    QHeaderView* hh = m_table->horizontalHeader();
-    hh->resizeSection(StagingModel::File, 250);
-    hh->resizeSection(StagingModel::Match, 240);
-    hh->resizeSection(StagingModel::State, 150);
+    m_showCombo->setCurrentIndex(qMax(0, m_showCombo->findData(m_s.stagingShow)));
+    m_table->resetColumns();   // widths, order and sort as at the start; New Name fills the list again
     applyLook();
-}
-
-void StagingPage::fitNewName()
-{
-    QHeaderView* hh = m_table->horizontalHeader();
-    int others = 0;
-    for (int i = 0; i < StagingModel::ColumnCount; ++i)
-        if (i != StagingModel::NewName) others += hh->sectionSize(i);
-    const int want = qMax(220, m_table->viewport()->width() - others);
-    if (hh->sectionSize(StagingModel::NewName) == want) return;
-    m_fitting = true;
-    hh->resizeSection(StagingModel::NewName, want);
-    m_fitting = false;
 }
 
 bool StagingPage::eventFilter(QObject* watched, QEvent* e)
 {
-    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize) {
+    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize)
         m_emptyText->setGeometry(m_table->viewport()->rect().adjusted(20, 20, -20, -20));
-        fitNewName();
-    }
     return Page::eventFilter(watched, e);
 }
 

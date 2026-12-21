@@ -3,6 +3,7 @@
 #include "AppData.h"
 #include "Cards.h"
 #include "FileDialogs.h"
+#include "ListTable.h"
 #include "ServerDialog.h"
 #include "SshConnection.h"
 #include "StagingPage.h"
@@ -31,8 +32,9 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScrollArea>
+#include <QSortFilterProxyModel>
+#include <QStandardItemModel>
 #include <QStandardPaths>
-#include <QTableWidget>
 #include <QTime>
 #include <QVBoxLayout>
 
@@ -41,6 +43,8 @@ const QString kTransfer = QStringLiteral("TRANSFER");
 const QString kFiles = QStringLiteral("FILES TO SEND");
 const QString kProgress = QStringLiteral("PROGRESS");
 const QString kActivity = QStringLiteral("ACTIVITY");
+constexpr int kSortRole = Qt::UserRole + 1;   // what the list sorts by: sizes by value, names and states by text
+constexpr int kPathRole = Qt::UserRole + 2;   // the file's path inside the Send From folder
 
 QLabel* note(const QString& text)
 {
@@ -224,21 +228,32 @@ QWidget* TransferPage::buildRight()
     lay->setSpacing(12);
     QVBoxLayout* b = nullptr;
     lay->addWidget(m_cards->make(kFiles, &b), 4);
-    m_files = new QTableWidget(0, 3);
-    m_files->setHorizontalHeaderLabels({QStringLiteral("File"), QStringLiteral("Size"), QStringLiteral("Status")});
-    m_files->verticalHeader()->hide();
-    m_files->setShowGrid(false);
-    m_files->setAlternatingRowColors(true);
-    m_files->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_files->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    // The files in the Send From folder, in the folder's order in the model (the statuses are found by row there);
+    // the list shows them sorted by the heading clicked.
+    m_fileModel = new QStandardItemModel(0, 3, this);
+    m_fileModel->setHorizontalHeaderLabels({QStringLiteral("File"), QStringLiteral("Size"), QStringLiteral("Status")});
+    // Headings line up with their values (text left, sizes right); the first click sorts the largest first.
+    m_fileModel->setHeaderData(0, Qt::Horizontal, int(Qt::AlignLeft | Qt::AlignVCenter), Qt::TextAlignmentRole);
+    m_fileModel->setHeaderData(1, Qt::Horizontal, int(Qt::AlignRight | Qt::AlignVCenter), Qt::TextAlignmentRole);
+    m_fileModel->setHeaderData(2, Qt::Horizontal, int(Qt::AlignLeft | Qt::AlignVCenter), Qt::TextAlignmentRole);
+    m_fileModel->setHeaderData(1, Qt::Horizontal, int(Qt::DescendingOrder), Qt::InitialSortOrderRole);
+    m_fileSort = new QSortFilterProxyModel(this);
+    m_fileSort->setSourceModel(m_fileModel);
+    m_fileSort->setSortRole(kSortRole);
+    m_files = new ListTable;
+    m_files->setModel(m_fileSort);
     m_files->setTextElideMode(Qt::ElideMiddle);
     m_files->setMinimumHeight(150);
-    m_files->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    m_files->horizontalHeader()->setStretchLastSection(true);
-    m_files->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    m_files->setColumnWidth(0, 520);
-    m_files->setColumnWidth(1, 100);
+    // File takes the spare width (until its own edge is dragged); Size and Status keep theirs.
+    m_files->setColumns({QStringLiteral("transfer"), {520, 100, 130}, 0, 220, 50, 0, Qt::AscendingOrder},
+                        &m_s.transferTableState, &m_s.tablesKeepWidths);
+    connect(m_files, &ListTable::columnsChanged, this, &TransferPage::saveSettingsSoon);
     b->addWidget(m_files, 1);
+    m_emptyText = new QLabel(m_files->viewport());
+    m_emptyText->setObjectName(QStringLiteral("emptyText"));
+    m_emptyText->setAlignment(Qt::AlignCenter);
+    m_emptyText->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_files->viewport()->installEventFilter(this);   // keeps the empty text centred
     m_summary = new QLabel;
     m_summary->setObjectName(QStringLiteral("muted"));
     b->addWidget(m_summary);
@@ -347,11 +362,12 @@ void TransferPage::listFiles()
 {
     if (m_running) return;
     m_from->setPlaceholderText(QDir::toNativeSeparators(source()));
-    m_files->setRowCount(0);
+    m_fileModel->setRowCount(0);
     m_total = 0;
     const QString from = source();
     if (from.isEmpty() || !QFileInfo(from).isDir()) {
         m_summary->setText(QStringLiteral("%1 doesn't exist yet: the Staging page's Add to Ready Folder makes it.").arg(QDir::toNativeSeparators(from)));
+        updateEmptyText();
         updateButtons();
         return;
     }
@@ -359,22 +375,68 @@ void TransferPage::listFiles()
     QDirIterator it(from, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) files << QDir(from).relativeFilePath(it.next());
     std::sort(files.begin(), files.end(), [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
-    m_files->setRowCount(int(files.size()));
-    for (int i = 0; i < files.size(); ++i) {
-        const qint64 size = QFileInfo(QDir(from).filePath(files.at(i))).size();
+    QList<QList<QStandardItem*>> rows;
+    rows.reserve(files.size());
+    for (const QString& f : std::as_const(files)) {
+        const qint64 size = QFileInfo(QDir(from).filePath(f)).size();
         m_total += size;
-        auto* name = new QTableWidgetItem(QDir::toNativeSeparators(files.at(i)));
-        name->setData(Qt::UserRole, files.at(i));
-        m_files->setItem(i, 0, name);
-        auto* sz = new QTableWidgetItem(core::fmt::size(size));
+        auto* name = new QStandardItem(QDir::toNativeSeparators(f));
+        name->setData(f, kPathRole);
+        name->setData(f.toLower(), kSortRole);
+        auto* sz = new QStandardItem(core::fmt::size(size));
+        sz->setData(size, kSortRole);   // by value: "2.1 GB" above "900 MB"
         sz->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        m_files->setItem(i, 1, sz);
-        m_files->setItem(i, 2, new QTableWidgetItem(QStringLiteral("Waiting")));
+        rows << QList<QStandardItem*>{name, sz, statusItem(QStringLiteral("Waiting"))};
     }
+    for (const QList<QStandardItem*>& r : std::as_const(rows)) m_fileModel->appendRow(r);
+    m_files->resortNow();
     m_summary->setText(QStringLiteral("%1, %2, in %3").arg(core::fmt::countOf(files.size(), QStringLiteral("file"), QStringLiteral("files")),
                                                           core::fmt::size(m_total), QDir::toNativeSeparators(from)));
+    updateEmptyText();
     updateButtons();
     emit badgeChanged();
+}
+
+QStandardItem* TransferPage::statusItem(const QString& text)
+{
+    auto* st = new QStandardItem(text);
+    st->setData(text.toLower(), kSortRole);
+    return st;
+}
+
+void TransferPage::setStatus(int row, const QString& text)
+{
+    QStandardItem* st = m_fileModel->item(row, 2);
+    if (!st || st->text() == text) return;
+    st->setText(text);
+    st->setData(text.toLower(), kSortRole);
+}
+
+QString TransferPage::statusOf(int row) const
+{
+    const QStandardItem* st = m_fileModel->item(row, 2);
+    return st ? st->text() : QString();
+}
+
+QString TransferPage::pathOf(int row) const
+{
+    const QStandardItem* it = m_fileModel->item(row, 0);
+    return it ? it->data(kPathRole).toString() : QString();
+}
+
+void TransferPage::updateEmptyText()
+{
+    const bool empty = m_fileModel->rowCount() == 0;
+    m_emptyText->setText(empty ? QStringLiteral("No Files Chosen Yet") : QString());
+    m_emptyText->setVisible(empty);
+    m_emptyText->setGeometry(m_files->viewport()->rect().adjusted(20, 20, -20, -20));
+}
+
+bool TransferPage::eventFilter(QObject* watched, QEvent* e)
+{
+    if (m_files && watched == m_files->viewport() && e->type() == QEvent::Resize)
+        m_emptyText->setGeometry(m_files->viewport()->rect().adjusted(20, 20, -20, -20));
+    return Page::eventFilter(watched, e);
 }
 
 void TransferPage::updateButtons()
@@ -382,7 +444,7 @@ void TransferPage::updateButtons()
     if (!m_files || !m_startBtn || !m_method) return;   // still being built
     QString why;
     const bool toServer = m_toServer && m_toServer->isChecked();
-    if (m_files->rowCount() == 0) why = QStringLiteral("Nothing to send.");
+    if (m_fileModel->rowCount() == 0) why = QStringLiteral("Nothing to send.");
     else if (toServer && !server()) why = QStringLiteral("Add a server on the Server page first.");
     else if (toServer && m_to->text().trimmed().isEmpty() && (!server() || server()->mediaFolder.isEmpty()))
         why = QStringLiteral("Type the folder on the server to send to.");
@@ -409,7 +471,7 @@ void TransferPage::start(bool dryRun, bool ask)
     if (ask && !dryRun) {
         QMessageBox box(QMessageBox::Question, QStringLiteral("Start Transfer"),
                         QStringLiteral("Send %1 (%2) to %3?")
-                            .arg(core::fmt::countOf(m_files->rowCount(), QStringLiteral("file"), QStringLiteral("files")), core::fmt::size(m_total),
+                            .arg(core::fmt::countOf(m_fileModel->rowCount(), QStringLiteral("file"), QStringLiteral("files")), core::fmt::size(m_total),
                                  toServer ? QStringLiteral("%1:%2").arg(p->name, dest) : QDir::toNativeSeparators(dest)),
                         QMessageBox::NoButton, this);
         box.setInformativeText(m_remove->isChecked() ? QStringLiteral("Each file is taken out of %1 once it has arrived.").arg(QDir::toNativeSeparators(source()))
@@ -426,7 +488,7 @@ void TransferPage::start(bool dryRun, bool ask)
     m_bar->setValue(0);
     m_current->setText(dryRun ? QStringLiteral("Asking rsync what it would send…") : QStringLiteral("Starting…"));
     m_stats->clear();
-    for (int i = 0; i < m_files->rowCount(); ++i) m_files->item(i, 2)->setText(dryRun ? QStringLiteral("Checking") : QStringLiteral("Waiting"));
+    for (int i = 0; i < m_fileModel->rowCount(); ++i) setStatus(i, dryRun ? QStringLiteral("Checking") : QStringLiteral("Waiting"));
     updateButtons();
     if (m_method->currentData().toString() == QLatin1String("sftp") && toServer) startSftp();
     else startRsync(dryRun);
@@ -516,10 +578,9 @@ void TransferPage::onRsyncOutput()
 void TransferPage::markSent(const QString& relative)
 {
     // rsync names the file as it starts it; the one named before is done by then.
-    for (int i = 0; i < m_files->rowCount(); ++i) {
-        QTableWidgetItem* st = m_files->item(i, 2);
-        if (st->text() == QLatin1String("Sending")) st->setText(QStringLiteral("✓ Sent"));
-        if (m_files->item(i, 0)->data(Qt::UserRole).toString() == relative) st->setText(QStringLiteral("Sending"));
+    for (int i = 0; i < m_fileModel->rowCount(); ++i) {
+        if (statusOf(i) == QLatin1String("Sending")) setStatus(i, QStringLiteral("✓ Sent"));
+        if (pathOf(i) == relative) setStatus(i, QStringLiteral("Sending"));
     }
 }
 
@@ -530,7 +591,7 @@ void TransferPage::startSftp()
     const QString from = source();
     const bool remove = m_remove->isChecked();
     QStringList files;
-    for (int i = 0; i < m_files->rowCount(); ++i) files << m_files->item(i, 0)->data(Qt::UserRole).toString();
+    for (int i = 0; i < m_fileModel->rowCount(); ++i) files << pathOf(i);
     log(QStringLiteral("Sending to %1:%2 with the built-in copy…").arg(p.name, folder));
     m_stop = std::make_shared<std::atomic_bool>(false);
     auto stop = m_stop;
@@ -554,7 +615,7 @@ void TransferPage::startSftp()
                 const qint64 size = QFileInfo(local).size();
                 QMetaObject::invokeMethod(qApp, [self, i, rel] {
                     if (!self) return;
-                    self->m_files->item(i, 2)->setText(QStringLiteral("Sending"));
+                    self->setStatus(i, QStringLiteral("Sending"));
                     self->m_current->setText(QStringLiteral("Sending %1").arg(rel));
                 }, Qt::QueuedConnection);
                 QString err;
@@ -576,7 +637,7 @@ void TransferPage::startSftp()
                 if (ok && remove) QFile::remove(local);
                 before += size;
                 QMetaObject::invokeMethod(qApp, [self, i, ok] {
-                    if (self) self->m_files->item(i, 2)->setText(ok ? QStringLiteral("✓ Sent") : QStringLiteral("✕ Failed"));
+                    if (self) self->setStatus(i, ok ? QStringLiteral("✓ Sent") : QStringLiteral("✕ Failed"));
                 }, Qt::QueuedConnection);
                 if (!ok) errors << QStringLiteral("%1: %2").arg(rel, err);
             }
@@ -603,9 +664,9 @@ void TransferPage::done(bool ok, const QString& message, bool dryRun)
     m_running = false;
     if (dryRun) {
         int would = 0;
-        for (int i = 0; i < m_files->rowCount(); ++i) {
-            const bool sends = m_wouldSend.contains(m_files->item(i, 0)->data(Qt::UserRole).toString());
-            m_files->item(i, 2)->setText(!ok ? QStringLiteral("Waiting") : sends ? QStringLiteral("Would Send") : QStringLiteral("Already There"));
+        for (int i = 0; i < m_fileModel->rowCount(); ++i) {
+            const bool sends = m_wouldSend.contains(pathOf(i));
+            setStatus(i, !ok ? QStringLiteral("Waiting") : sends ? QStringLiteral("Would Send") : QStringLiteral("Already There"));
             would += sends;
         }
         m_current->setText(ok ? QStringLiteral("Preview: %1 would be sent; the rest is already there.")
@@ -614,10 +675,10 @@ void TransferPage::done(bool ok, const QString& message, bool dryRun)
         m_bar->setValue(0);
         log(ok ? m_current->text() : message);
     } else {
-        for (int i = 0; i < m_files->rowCount(); ++i) {
-            QTableWidgetItem* st = m_files->item(i, 2);
-            if (ok && (st->text() == QLatin1String("Sending") || st->text() == QLatin1String("Waiting"))) st->setText(QStringLiteral("✓ Sent"));
-            else if (!ok && st->text() == QLatin1String("Sending")) st->setText(QStringLiteral("Stopped"));
+        for (int i = 0; i < m_fileModel->rowCount(); ++i) {
+            const QString st = statusOf(i);
+            if (ok && (st == QLatin1String("Sending") || st == QLatin1String("Waiting"))) setStatus(i, QStringLiteral("✓ Sent"));
+            else if (!ok && st == QLatin1String("Sending")) setStatus(i, QStringLiteral("Stopped"));
         }
         if (ok) m_bar->setValue(100);
         m_current->setText(ok ? QStringLiteral("Done: everything has arrived.") : message);
@@ -627,14 +688,19 @@ void TransferPage::done(bool ok, const QString& message, bool dryRun)
     emit finished(ok);
 }
 
-QString TransferPage::badge() const { return m_files->rowCount() > 0 ? core::fmt::count(m_files->rowCount()) : QString(); }
+QString TransferPage::badge() const { return m_fileModel->rowCount() > 0 ? core::fmt::count(m_fileModel->rowCount()) : QString(); }
 QString TransferPage::statusText() const { return m_running ? (m_dryRun ? QStringLiteral("● Previewing") : QStringLiteral("● Sending")) : QStringLiteral("● Ready"); }
 QString TransferPage::statusTone() const { return m_running ? QStringLiteral("idle") : QStringLiteral("ok"); }
 void TransferPage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }
 void TransferPage::setActivityShown(bool shown) { m_cards->setOpen(kActivity, shown); }
 bool TransferPage::activityShown() const { return m_cards->isOpen(kActivity); }
-void TransferPage::resetView() { m_cards->resetView(); }
+void TransferPage::resetView()
+{
+    m_cards->resetView();
+    m_files->resetColumns();   // widths, order and sort as at the start; File fills the list again
+}
 void TransferPage::selectAll() { m_files->selectAll(); }
+void TransferPage::saveState() { m_s.transferTableState = m_files->horizontalHeader()->saveState(); }
 
 bool TransferPage::canClose()
 {

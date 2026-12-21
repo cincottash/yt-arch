@@ -20,8 +20,11 @@ class QProgressBar;
 class QPushButton;
 class QRadioButton;
 class QScrollArea;
-class QTableWidget;
+class QSortFilterProxyModel;
+class QStandardItem;
+class QStandardItemModel;
 class Cards;
+class ListTable;
 class SshConnection;
 
 class TransferPage : public Page {
@@ -42,6 +45,7 @@ public:
     void resetView() override;
     void selectAll() override;
     bool canClose() override;
+    void saveState() override;
     void log(const QString& text, bool detailed = false) override;
 
     QString source() const;                 // the folder sent
@@ -54,6 +58,9 @@ public:
 
 signals:
     void finished(bool ok);                 // a run (or a preview) ended (tests)
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
     QWidget* buildLeft();
@@ -68,6 +75,12 @@ private:
     void done(bool ok, const QString& message, bool dryRun);
     const core::SshProfile* server() const;
     void saveSettingsSoon();
+    // The files' rows, by their place in the model (the folder's order), whatever order the list shows
+    static QStandardItem* statusItem(const QString& text);
+    void setStatus(int row, const QString& text);
+    QString statusOf(int row) const;
+    QString pathOf(int row) const;
+    void updateEmptyText();
 
     Settings& m_s;
     Cards* m_cards = nullptr;
@@ -92,7 +105,10 @@ private:
     QComboBox* m_method = nullptr;
     QCheckBox* m_remove = nullptr;
     QLabel* m_methodNote = nullptr;
-    QTableWidget* m_files = nullptr;
+    ListTable* m_files = nullptr;
+    QStandardItemModel* m_fileModel = nullptr;
+    QSortFilterProxyModel* m_fileSort = nullptr;
+    QLabel* m_emptyText = nullptr;
     QLabel* m_summary = nullptr;
     QLabel* m_current = nullptr;
     QProgressBar* m_bar = nullptr;

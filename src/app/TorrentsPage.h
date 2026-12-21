@@ -21,6 +21,7 @@ class QScrollArea;
 class QSpinBox;
 class QTableView;
 class BuiltinTorrents;
+class ListTable;
 class Cards;
 class QbtClient;
 class TorrentEngine;
@@ -97,6 +98,7 @@ private:
     void addLink();
     void addFile();
     void updateButtons();
+    void updateEmptyText();
     void saveSettingsSoon();
     void applyBuiltinOptions();
     void chooseSaveFolder();
@@ -132,7 +134,7 @@ private:
     QComboBox* m_saveTo = nullptr;
     QComboBox* m_filterCombo = nullptr;
     QLineEdit* m_search = nullptr;
-    QTableView* m_table = nullptr;
+    ListTable* m_table = nullptr;
     TorrentModel* m_model = nullptr;
     QSortFilterProxyModel* m_filter = nullptr;
     QLabel* m_summary = nullptr;
@@ -145,6 +147,4 @@ private:
     QTimer m_poll;
     QTimer m_saveTimer;
     QColor m_accent, m_track;
-    std::function<void()> m_fitName;
-    bool m_fitting = false;
 };

@@ -3,6 +3,7 @@
 #include "AppData.h"
 #include "Cards.h"
 #include "FileDialogs.h"
+#include "ListTable.h"
 #include "Net.h"
 #include "ServerDialog.h"
 #include "SshConnection.h"
@@ -41,10 +42,10 @@ const QString kFiles = QStringLiteral("FILES");
 const QString kActivity = QStringLiteral("ACTIVITY");
 
 // The table reacts to keys as a file manager does: Enter opens, Backspace goes up, F2 renames, Delete deletes.
-class RemoteTable : public QTableView {
+class RemoteTable : public ListTable {
 public:
     std::function<void()> onOpen, onUp, onRename, onDelete;
-    using QTableView::QTableView;
+    using ListTable::ListTable;
 
 protected:
     void keyPressEvent(QKeyEvent* e) override
@@ -53,7 +54,7 @@ protected:
         if (e->key() == Qt::Key_Backspace && onUp) return onUp();
         if (e->key() == Qt::Key_F2 && onRename) return onRename();
         if (e->key() == Qt::Key_Delete && onDelete) return onDelete();
-        QTableView::keyPressEvent(e);
+        ListTable::keyPressEvent(e);
     }
 };
 }  // namespace
@@ -118,6 +119,8 @@ QVariant RemoteModel::headerData(int section, Qt::Orientation o, int role) const
         }
     }
     if (role == Qt::TextAlignmentRole) return int((section == Size ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+    // The first click on a heading: the largest and newest first, names and kinds A to Z.
+    if (role == Qt::InitialSortOrderRole) return int(section == Size || section == Modified ? Qt::DescendingOrder : Qt::AscendingOrder);
     return {};
 }
 
@@ -257,26 +260,16 @@ QWidget* ServerPage::buildRight()
     auto* table = new RemoteTable;
     m_table = table;
     m_table->setModel(m_sort);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_table->setAlternatingRowColors(true);
-    m_table->setShowGrid(false);
-    m_table->setWordWrap(false);
-    m_table->setSortingEnabled(true);
-    m_table->sortByColumn(RemoteModel::Name, Qt::AscendingOrder);
-    m_table->verticalHeader()->hide();
     m_table->verticalHeader()->setDefaultSectionSize(28);
-    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     m_table->setTextElideMode(Qt::ElideMiddle);
     m_table->setMinimumHeight(170);
-    QHeaderView* hh = m_table->horizontalHeader();
-    hh->setSectionResizeMode(QHeaderView::Interactive);
-    hh->setStretchLastSection(true);
-    hh->resizeSection(RemoteModel::Name, 420);
-    hh->resizeSection(RemoteModel::Size, 100);
-    hh->resizeSection(RemoteModel::Modified, 160);
-    if (!m_s.serverTableState.isEmpty()) hh->restoreState(m_s.serverTableState);
+    // Name takes the list's spare width (until its own edge is dragged); Size, Modified and Kind keep theirs.
+    // Every column can be dragged and moved.
+    m_table->setColumns({QStringLiteral("server"), {420, 100, 160, 130}, RemoteModel::Name, 220, 50, RemoteModel::Name,
+                         Qt::AscendingOrder},
+                        &m_s.serverTableState, &m_s.tablesKeepWidths);
+    connect(m_table, &ListTable::columnsChanged, this, &ServerPage::saveSettingsSoon);
     b->addWidget(m_table, 1);
     m_emptyText = new QLabel(m_table->viewport());
     m_emptyText->setObjectName(QStringLiteral("emptyText"));
@@ -835,7 +828,11 @@ QString ServerPage::statusTone() const
 void ServerPage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }
 void ServerPage::setActivityShown(bool shown) { m_cards->setOpen(kActivity, shown); }
 bool ServerPage::activityShown() const { return m_cards->isOpen(kActivity); }
-void ServerPage::resetView() { m_cards->resetView(); }
+void ServerPage::resetView()
+{
+    m_cards->resetView();
+    m_table->resetColumns();   // widths, order and sort as at the start; Name fills the list again
+}
 void ServerPage::focusSearch() { m_pathEdit->setFocus(); m_pathEdit->selectAll(); }
 void ServerPage::selectAll() { m_table->selectAll(); }
 

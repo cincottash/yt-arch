@@ -66,6 +66,12 @@ void fields(Settings& s, F&& f)
     f("geometry", s.geometry);
     f("table_state", s.tableState);
     f("selected_channel", s.selectedChannel);
+    f("transfer_table_state", s.transferTableState);
+    f("network_devices_table_state", s.networkDevicesTableState);
+    f("network_hosts_table_state", s.networkHostsTableState);
+    f("tables_keep_widths", s.tablesKeepWidths);
+    f("staging_show", s.stagingShow);
+    f("torrents_show", s.torrentsShow);
     f("write_nfo", s.writeNfo);
     f("save_art", s.saveArt);
     f("embed_chapters", s.embedChapters);
@@ -141,6 +147,8 @@ bool Settings::load(const QString& path)
     pick(uploadedRange, {QStringLiteral("any"), QStringLiteral("week"), QStringLiteral("month"), QStringLiteral("year")}, d.uploadedRange);
     pick(startWith, {QStringLiteral("all"), QStringLiteral("newest10"), QStringLiteral("newest50"), QStringLiteral("none")}, d.startWith);
     pick(afterDownload, {QStringLiteral("nothing"), QStringLiteral("quit"), QStringLiteral("sleep"), QStringLiteral("shutdown")}, d.afterDownload);
+    pick(stagingShow, {QStringLiteral("all"), QStringLiteral("needs"), QStringLiteral("ready"), QStringLiteral("done")}, d.stagingShow);
+    pick(torrentsShow, {QStringLiteral("all"), QStringLiteral("downloading"), QStringLiteral("done"), QStringLiteral("paused")}, d.torrentsShow);
     return true;
 }
 
@@ -182,6 +190,12 @@ void Settings::resetView()
     showKinds = d.showKinds;
     uploadedRange = d.uploadedRange;
     tableState.clear();
+    transferTableState.clear();
+    networkDevicesTableState.clear();
+    networkHostsTableState.clear();
+    tablesKeepWidths.clear();
+    stagingShow = d.stagingShow;
+    torrentsShow = d.torrentsShow;
 }
 
 void Settings::resetOptions()

@@ -316,7 +316,6 @@ YouTubePage::YouTubePage(Settings& s, core::Engine* engine, Tools* tools, QWidge
         if (m_s.foldedCards.contains(fk(t))) setCardOpen(t, false, false);
     updateStretch();
     applyLook();
-    if (!m_s.tableState.isEmpty()) m_table->horizontalHeader()->restoreState(m_s.tableState);
     if (m_s.autoCheck) m_autoCheckTimer.start(m_s.autoCheckHours * 3600 * 1000);
 
     if (engine->isSample())
@@ -713,34 +712,14 @@ QWidget* YouTubePage::buildRight()
     m_filter->setRange(m_s.uploadedRange);
     m_table = new VideoTable;
     m_table->setModel(m_filter);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_table->setAlternatingRowColors(true);
-    m_table->setShowGrid(false);
-    m_table->setWordWrap(false);
-    m_table->setSortingEnabled(true);
-    m_table->sortByColumn(VideoModel::Uploaded, Qt::DescendingOrder);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(30);
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    // Every column's width can be dragged. The Title column takes what's left of the list's width when the window
-    // or another column changes size; dragging Title's own edge sets its width.
-    QHeaderView* hh = m_table->horizontalHeader();
-    hh->setSectionResizeMode(QHeaderView::Interactive);
-    hh->setStretchLastSection(false);
-    hh->setMinimumSectionSize(50);
-    hh->setSectionsMovable(false);
-    connect(hh, &QHeaderView::sectionResized, this, [this](int section, int, int) {
-        if (m_fittingColumns) return;
-        if (section != VideoModel::Title) fitTitleColumn();
-        saveSettingsSoon();
-    });
-    hh->resizeSection(VideoModel::Uploaded, 110);
-    hh->resizeSection(VideoModel::Length, 80);
-    hh->resizeSection(VideoModel::Size, 90);
-    hh->resizeSection(VideoModel::State, 140);
-    hh->setHighlightSections(false);
+    // Every column's width can be dragged and its heading moved. The Title column takes what's left of the list's
+    // width (less the strip kept for the thumbnail) until its own edge is dragged.
+    m_table->setColumns({QStringLiteral("youtube"), {0, 110, 80, 90, 140}, VideoModel::Title, 200, 50, VideoModel::Uploaded,
+                         Qt::DescendingOrder},
+                        &m_s.tableState, &m_s.tablesKeepWidths);
+    connect(m_table, &ListTable::columnsChanged, this, &YouTubePage::saveSettingsSoon);
+    applyPreviewRoom();
     m_table->setMinimumHeight(170);
     b->addWidget(m_table, 1);
     m_preview = new ThumbPreview(m_table->viewport());
@@ -985,6 +964,7 @@ void YouTubePage::addViewItems(QMenu* view)
     connect(m_thumbsAct, &QAction::toggled, this, [this](bool on) {
         m_s.showThumbnails = on;
         if (!on) m_preview->hide();
+        applyPreviewRoom();
         saveSettingsSoon();
     });
 }
@@ -999,10 +979,8 @@ void YouTubePage::applyLook()
 
 bool YouTubePage::eventFilter(QObject* watched, QEvent* e)
 {
-    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize) {
+    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize)
         m_emptyText->setGeometry(m_table->viewport()->rect().adjusted(20, 20, -20, -20));
-        fitTitleColumn();
-    }
     return Page::eventFilter(watched, e);
 }
 
@@ -1515,28 +1493,38 @@ void YouTubePage::showPreview(int proxyRow)
         if (!img.isNull()) m_preview->setImage(img);
     }
     const QWidget* vp = m_table->viewport();
-    const int w = qBound(220, vp->width() * 34 / 100, 340);
+    const int w = previewWidth();
     const int h = qMin(m_preview->heightForWidth(w), qMax(120, vp->height() - 16));
     m_preview->setFixedSize(w, h);
     const int rowTop = m_table->rowViewportPosition(proxyRow), rowBottom = rowTop + m_table->rowHeight(proxyRow);
     int y = rowBottom + 6;
     if (y + h > vp->height() - 8) y = rowTop - h - 6;
     y = qBound(8, y, qMax(8, vp->height() - h - 8));
-    // At the list's right edge, below (or above) the hovered row, so the row itself stays readable.
+    // At the list's right edge, in the strip kept free for it, below (or above) the hovered row, so the row itself
+    // and the other rows' columns stay readable.
     m_preview->move(qMax(8, vp->width() - w - 12), y);
 }
 
-void YouTubePage::fitTitleColumn()
+// The preview's width: about 30 % of the list (180 to 340 px), less in a narrow list, so that it still fits beside
+// the other columns and a Title of at least 200 px (or the width Title was dragged to).
+int YouTubePage::previewWidth() const
 {
-    QHeaderView* hh = m_table->horizontalHeader();
+    const QHeaderView* hh = m_table->horizontalHeader();
+    const int list = m_table->viewport()->width();
     int others = 0;
-    for (int i = 0; i < VideoModel::ColumnCount; ++i)
-        if (i != VideoModel::Title) others += hh->sectionSize(i);
-    const int want = qMax(200, m_table->viewport()->width() - others);
-    if (hh->sectionSize(VideoModel::Title) == want) return;
-    m_fittingColumns = true;
-    hh->resizeSection(VideoModel::Title, want);
-    m_fittingColumns = false;
+    for (int i = 0; i < hh->count(); ++i)
+        if (i != VideoModel::Title && !hh->isSectionHidden(i)) others += hh->sectionSize(i);
+    const int title = m_table->fitsWidth() ? 200 : hh->sectionSize(VideoModel::Title);
+    return qMax(180, qMin(qBound(180, list * 30 / 100, 340), list - others - title - 24));
+}
+
+// While thumbnails are shown, the columns leave a strip free on the list's right for the preview (as Groundhog
+// keeps room for its own), so it never covers another row's Size or Status; without them, the columns use the
+// whole width.
+void YouTubePage::applyPreviewRoom()
+{
+    if (m_s.showThumbnails) m_table->setRightReserve([this](int) { return previewWidth() + 24; });
+    else m_table->setRightReserve(nullptr);
 }
 
 void YouTubePage::updateSummary()
@@ -2035,11 +2023,8 @@ void YouTubePage::resetView()
     m_filter->setKinds(m_s.showKinds);
     updateShowButton();
     selectData(m_rangeCombo, m_s.uploadedRange);
-    m_table->horizontalHeader()->resizeSection(VideoModel::Uploaded, 110);
-    m_table->horizontalHeader()->resizeSection(VideoModel::Length, 80);
-    m_table->horizontalHeader()->resizeSection(VideoModel::Size, 90);
-    m_table->horizontalHeader()->resizeSection(VideoModel::State, 140);
-    m_table->sortByColumn(VideoModel::Uploaded, Qt::DescendingOrder);
+    applyPreviewRoom();
+    m_table->resetColumns();   // widths, order and sort as at the start; Title fills the list again
     m_model->setDataUnit(m_s.dataUnit);
     applyLook();
     updateSummary();

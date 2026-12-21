@@ -17,8 +17,9 @@ class QNetworkAccessManager;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
-class QTableWidget;
+class QStandardItemModel;
 class Cards;
+class ListTable;
 
 class NetworkPage : public Page {
     Q_OBJECT
@@ -35,6 +36,7 @@ public:
     void setActivityShown(bool shown) override;
     bool activityShown() const override;
     void resetView() override;
+    void saveState() override;
     void log(const QString& text, bool detailed = false) override;
 
     void refreshAll();
@@ -43,6 +45,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* e) override;
+    bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
     QWidget* buildLeft();
@@ -76,14 +79,18 @@ private:
     QLabel* m_tsState = nullptr;
     QPushButton* m_tsUp = nullptr;
     QPushButton* m_tsDown = nullptr;
-    QTableWidget* m_devices = nullptr;
+    ListTable* m_devices = nullptr;
+    QStandardItemModel* m_deviceModel = nullptr;
+    QLabel* m_devicesEmpty = nullptr;
     QLineEdit* m_duckDomains = nullptr;
     QLineEdit* m_duckToken = nullptr;
     QLabel* m_duckState = nullptr;
     QLineEdit* m_npmUrl = nullptr;
     QLineEdit* m_npmEmail = nullptr;
     QLineEdit* m_npmPassword = nullptr;
-    QTableWidget* m_hosts = nullptr;
+    ListTable* m_hosts = nullptr;
+    QStandardItemModel* m_hostModel = nullptr;
+    QLabel* m_hostsEmpty = nullptr;
     QPlainTextEdit* m_log = nullptr;
     QTimer m_saveTimer;
 };
