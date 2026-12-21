@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QJsonObject>
+#include <QStringList>
 #include <QList>
 #include <QString>
 #include <functional>
@@ -24,6 +25,8 @@ struct SshProfile {
     QString keyFile;                    // private key (empty: the usual ones in ~/.ssh)
     QString mediaFolder;                // where the Jellyfin library is on the server, e.g. /srv/media
     bool wslKey = false;                // Set Up Key Sign-In put a copy of the key in WSL: rsync signs in with it
+    QStringList pinned;                 // folders pinned to Places
+    QStringList recent;                 // folders opened lately, newest first (8 at most)
 
     bool isValid() const { return !host.isEmpty() && !user.isEmpty(); }
     QJsonObject toJson() const;
@@ -69,6 +72,8 @@ public:
     // progress(done, total) returns false to stop. A partial upload is resumed when the remote file is smaller.
     bool upload(const QString& local, const QString& remote, const std::function<bool(qint64, qint64)>& progress, QString* error);
     bool download(const QString& remote, const QString& local, const std::function<bool(qint64, qint64)>& progress, QString* error);
+    // The first maxBytes of a file, into memory (the preview pane's pictures and text).
+    bool readStart(const QString& remote, qint64 maxBytes, QByteArray* data, QString* error);
 
     // The interactive terminal: a shell on a pseudo-terminal of this size. Reads and writes don't block.
     bool openShell(int cols, int rows, QString* error);
@@ -82,6 +87,9 @@ public:
     // own file) without the first-connection question. The app sets OpenSSH's own ~/.ssh/known_hosts, so a server
     // already trusted with `ssh` on this PC isn't asked about again. Empty: none (the default).
     static void setAlsoTrusted(const QString& knownHostsFile);
+    // Tests: put in front of every command exec() runs (the local test server's "export HOME=<sandbox>; ", so nothing
+    // that uses ~ reaches the real home folder). Empty: none (the default).
+    static void setCommandPrefix(const QString& prefix);
     static QString lastError(_LIBSSH2_SESSION* s);
     static QString defaultKeyFile();                              // ~/.ssh/id_ed25519, else id_rsa, else ""
 

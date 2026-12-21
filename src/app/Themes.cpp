@@ -101,6 +101,13 @@ QPushButton#primary:disabled { background: @track; color: @muted; }
 QPushButton#record { background: @err_bg; color: @err; border: 1px solid @err; font-weight: 600; padding: 7px 18px; }
 QPushButton#record:disabled { background: @track; color: @muted; border-color: @border; }
 QToolButton#link { border: none; color: @accent; padding: 2px 0; background: transparent; }
+/* The Server page's path: a box like a text box, each folder a flat button in it. */
+QFrame#pathBar { background: @input; border: 1px solid @border; border-radius: 6px; }
+QToolButton#crumb { border: none; border-radius: 4px; padding: 3px 6px; background: transparent; color: @text; }
+QToolButton#crumb:hover, QToolButton#crumb:pressed { background: @track; }
+QToolButton#crumb[current="true"] { font-weight: 600; }
+QToolButton#crumb::menu-indicator { image: none; width: 0; }
+QLineEdit#pathEdit { border: none; background: transparent; }
 QToolButton#link:disabled { color: @muted; }
 QPlainTextEdit { background: @log_bg; border: 1px solid @border; border-radius: 6px;
     font-family: "Cascadia Mono", Consolas, monospace; font-size: 9pt; padding: 4px; }

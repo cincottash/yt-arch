@@ -79,6 +79,9 @@ struct Settings {
     QString currentServer;               // by name
     QString serverPath;                  // the folder last open on the Server page
     QByteArray serverTableState;
+    bool serverShowHidden = false;       // files and folders whose name starts with "." (Ctrl+H)
+    bool serverPreview = true;           // the preview pane (Alt+P)
+    QByteArray serverSplit;              // Places | list | preview widths
 
     // Transfer (its own page)
     QString transferFrom;                // empty: the Ready folder

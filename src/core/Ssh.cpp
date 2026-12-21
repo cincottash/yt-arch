@@ -16,6 +16,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <mutex>
@@ -85,7 +86,8 @@ QJsonObject SshProfile::toJson() const
 {
     return QJsonObject{{QStringLiteral("name"), name},   {QStringLiteral("host"), host},       {QStringLiteral("port"), port},
                        {QStringLiteral("user"), user},   {QStringLiteral("auth"), auth},       {QStringLiteral("key_file"), keyFile},
-                       {QStringLiteral("media_folder"), mediaFolder}, {QStringLiteral("wsl_key"), wslKey}};
+                       {QStringLiteral("media_folder"), mediaFolder}, {QStringLiteral("wsl_key"), wslKey},
+                       {QStringLiteral("pinned"), QJsonArray::fromStringList(pinned)}, {QStringLiteral("recent"), QJsonArray::fromStringList(recent)}};
 }
 
 SshProfile SshProfile::fromJson(const QJsonObject& o)
@@ -100,6 +102,8 @@ SshProfile SshProfile::fromJson(const QJsonObject& o)
     p.keyFile = o.value(QLatin1String("key_file")).toString();
     p.mediaFolder = o.value(QLatin1String("media_folder")).toString();
     p.wslKey = o.value(QLatin1String("wsl_key")).toBool();
+    for (const QJsonValue& v : o.value(QLatin1String("pinned")).toArray()) p.pinned << v.toString();
+    for (const QJsonValue& v : o.value(QLatin1String("recent")).toArray()) p.recent << v.toString();
     return p;
 }
 
@@ -112,6 +116,16 @@ QString& alsoTrustedFile()
 }  // namespace
 
 void SshSession::setAlsoTrusted(const QString& knownHostsFile) { alsoTrustedFile() = knownHostsFile; }
+
+namespace {
+QString& commandPrefix()
+{
+    static QString p;
+    return p;
+}
+}  // namespace
+
+void SshSession::setCommandPrefix(const QString& prefix) { commandPrefix() = prefix; }
 
 namespace {
 // The server offers several keys (Ed25519, ECDSA, RSA) and libssh2 picks one by its own order. A key known for this
@@ -380,7 +394,7 @@ bool SshSession::exec(const QString& command, QByteArray* out, QByteArray* err, 
         if (error) *error = lastError(m_session);
         return false;
     }
-    const QByteArray cmd = command.toUtf8();
+    const QByteArray cmd = (commandPrefix() + command).toUtf8();
     if (libssh2_channel_exec(ch, cmd.constData()) != 0) {
         if (error) *error = lastError(m_session);
         libssh2_channel_free(ch);
@@ -622,6 +636,27 @@ bool SshSession::upload(const QString& local, const QString& remote, const std::
     }
     libssh2_sftp_close(h);
     return ok;
+}
+
+bool SshSession::readStart(const QString& remote, qint64 maxBytes, QByteArray* data, QString* error)
+{
+    LIBSSH2_SFTP* s = sftp(error);
+    if (!s) return false;
+    const QByteArray r = remote.toUtf8();
+    LIBSSH2_SFTP_HANDLE* h = libssh2_sftp_open(s, r.constData(), LIBSSH2_FXF_READ, 0);
+    if (!h) {
+        if (error) *error = sftpError(s, m_session);
+        return false;
+    }
+    data->clear();
+    char buf[64 * 1024];
+    while (data->size() < maxBytes) {
+        const ssize_t n = libssh2_sftp_read(h, buf, size_t(qMin<qint64>(sizeof buf, maxBytes - data->size())));
+        if (n <= 0) break;
+        data->append(buf, qsizetype(n));
+    }
+    libssh2_sftp_close(h);
+    return true;
 }
 
 bool SshSession::download(const QString& remote, const QString& local, const std::function<bool(qint64, qint64)>& progress, QString* error)

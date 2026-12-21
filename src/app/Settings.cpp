@@ -33,6 +33,9 @@ void fields(Settings& s, F&& f)
     f("current_server", s.currentServer);
     f("server_path", s.serverPath);
     f("server_table_state", s.serverTableState);
+    f("server_show_hidden", s.serverShowHidden);
+    f("server_preview", s.serverPreview);
+    f("server_split", s.serverSplit);
     f("transfer_from", s.transferFrom);
     f("transfer_target", s.transferTarget);
     f("transfer_server", s.transferServer);
@@ -185,6 +188,8 @@ void Settings::resetView()
     stagingRightCards = d.stagingRightCards;
     stagingTableState.clear();
     serverTableState.clear();
+    serverSplit.clear();
+    serverPreview = d.serverPreview;
     transferLeftCards = transferRightCards = serverLeftCards = serverRightCards = QStringList();
     torrentsLeftCards = torrentsRightCards = networkLeftCards = networkRightCards = QStringList();
     torrentsTableState.clear();
