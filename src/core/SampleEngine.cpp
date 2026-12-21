@@ -171,9 +171,10 @@ void SampleEngine::lookUp(const QString& url)
 void SampleEngine::check(const Channel& c)
 {
     const QString id = c.id;
-    QList<Video> uploads = c.videos;
+    Channel fresh = c;
     const QString quality = c.options.quality;
-    QTimer::singleShot(700 + QRandomGenerator::global()->bounded(900), this, [this, id, uploads, quality]() mutable {
+    QTimer::singleShot(700 + QRandomGenerator::global()->bounded(900), this, [this, id, fresh, quality]() mutable {
+        QList<Video>& uploads = fresh.videos;
         // About half of the checks find a new upload from today.
         if (QRandomGenerator::global()->bounded(2) == 0) {
             Video v;
@@ -185,7 +186,7 @@ void SampleEngine::check(const Channel& c)
             v.bytes = sizeFor(v.seconds, quality);
             uploads.prepend(v);
         }
-        emit checked(id, uploads);
+        emit checked(id, fresh);
     });
 }
 
@@ -194,6 +195,7 @@ void SampleEngine::start(const Job& job)
     Running r;
     r.total = qMax<qint64>(job.bytes, 1024 * 1024);
     r.done = qMin(m_partial.take(job.videoId), r.total);
+    r.file = job.target + QLatin1Char('.') + job.options.format;
     m_running.insert(job.videoId, r);
     if (!m_timer.isActive()) m_timer.start();
 }
@@ -220,8 +222,12 @@ void SampleEngine::tick()
         if (it->done >= it->total) done << it.key();
     }
     for (const QString& id : done) {
-        m_running.remove(id);
-        emit finished(id, true, QString());
+        const Running r = m_running.take(id);
+        Outcome o;
+        o.code = Outcome::Ok;
+        o.file = r.file;
+        o.bytes = r.total;
+        emit finished(id, o);
     }
     if (m_running.isEmpty()) m_timer.stop();
 }

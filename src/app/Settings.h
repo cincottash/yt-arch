@@ -12,6 +12,9 @@ struct Settings {
     // View options (View > Reset View Options)
     QString theme = QStringLiteral("dark");
     QStringList foldedCards;
+    QStringList leftCards;               // card order, top to bottom (empty: as built)
+    QStringList rightCards;
+    bool lockCards = false;
     bool detailedLog = false;
     bool alwaysOnTop = false;
     bool showThumbnails = true;          // the hovered video's picture beside the list

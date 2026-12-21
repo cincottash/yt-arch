@@ -11,6 +11,8 @@ DownloadQueue::DownloadQueue(Engine* engine, QObject* parent) : QObject(parent),
 {
     connect(engine, &Engine::progress, this, &DownloadQueue::onProgress);
     connect(engine, &Engine::finished, this, &DownloadQueue::onFinished);
+    m_pauseTimer.setSingleShot(true);
+    connect(&m_pauseTimer, &QTimer::timeout, this, &DownloadQueue::fill);
 }
 
 void DownloadQueue::setParallel(int n)
@@ -29,6 +31,8 @@ void DownloadQueue::start(const QList<Job>& jobs)
     m_bytesTotal = m_bytesFinished = 0;
     for (const Job& j : jobs) m_bytesTotal += j.bytes;
     m_samples.clear();
+    m_attempts.clear();
+    m_sinceStart.invalidate();
     m_clockOffset = 0;
     m_lastLeft = -1;
     m_clock.start();
@@ -48,6 +52,7 @@ void DownloadQueue::pause()
 {
     if (m_state != State::Running) return;
     m_lastLeft = secondsLeft();
+    m_pauseTimer.stop();
     m_clockOffset += m_clock.elapsed();
     m_clock.invalidate();
     m_state = State::Paused;
@@ -76,6 +81,7 @@ void DownloadQueue::stop()
     const QList<Active> was = m_active;
     m_active.clear();
     m_pending.clear();
+    m_pauseTimer.stop();
     m_state = State::Idle;
     for (const Active& a : was) m_engine->cancel(a.job.videoId);
     emit changed();
@@ -126,10 +132,16 @@ qint64 DownloadQueue::secondsLeft() const
 void DownloadQueue::fill()
 {
     while (m_state == State::Running && m_active.size() < m_parallel && !m_pending.isEmpty()) {
+        // A short wait between two videos starting makes YouTube less likely to slow the downloads down.
+        if (m_pauseMs > 0 && m_sinceStart.isValid() && m_sinceStart.elapsed() < m_pauseMs) {
+            if (!m_pauseTimer.isActive()) m_pauseTimer.start(int(m_pauseMs - m_sinceStart.elapsed()) + 1);
+            return;
+        }
         Active a;
         a.job = m_pending.takeFirst();
         a.total = a.job.bytes;
         m_active << a;
+        m_sinceStart.start();
         emit jobStarted(a.job);
         m_engine->start(a.job);
     }
@@ -159,20 +171,32 @@ void DownloadQueue::onProgress(const QString& videoId, qint64 done, qint64 total
     }
 }
 
-void DownloadQueue::onFinished(const QString& videoId, bool ok, const QString& error)
+void DownloadQueue::onFinished(const QString& videoId, const Outcome& outcome)
 {
     for (int i = 0; i < m_active.size(); ++i) {
         if (m_active.at(i).job.videoId != videoId) continue;
         const Active a = m_active.takeAt(i);
+        const bool ok = outcome.code == Outcome::Ok;
+        if (!ok && outcome.code == Outcome::Failed && m_state == State::Running) {
+            const int attempt = m_attempts.value(videoId) + 1;
+            if (attempt <= m_retries) {   // tried again at the end of the line
+                m_attempts.insert(videoId, attempt);
+                m_pending.append(a.job);
+                emit jobRetrying(a.job, outcome.error, attempt);
+                fill();
+                emit changed();
+                return;
+            }
+        }
         if (ok) {
             ++m_ok;
-            m_bytesFinished += qMax(a.total, a.done);
+            m_bytesFinished += outcome.bytes > 0 ? outcome.bytes : qMax(a.total, a.done);
         } else {
             ++m_failed;
             m_bytesTotal -= a.job.bytes;   // a failed video no longer counts toward the run's size
         }
         sample();
-        emit jobFinished(a.job, ok, error);
+        emit jobFinished(a.job, outcome);
         fill();
         emit changed();
         if (m_active.isEmpty() && m_pending.isEmpty() && m_state == State::Running) {

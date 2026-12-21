@@ -1,7 +1,16 @@
 #include "Library.h"
 
+#include "Naming.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QUrl>
 
 namespace core {
@@ -121,6 +130,128 @@ Video* Channel::find(const QString& videoId)
     return nullptr;
 }
 
+QString Channel::folder() const
+{
+    if (options.folder.isEmpty()) return {};
+    return QDir(options.folder).filePath(naming::safeName(name.isEmpty() ? channelLabel(url) : name, 80));
+}
+
+MergeResult mergeUploads(Channel& c, const QList<Video>& uploads, bool markNew)
+{
+    MergeResult r;
+    QHash<QString, Video> known;
+    for (const Video& v : c.videos) known.insert(v.id, v);
+    QList<Video> merged;
+    for (Video v : uploads) {
+        if (known.contains(v.id)) {
+            Video k = known.take(v.id);
+            if (!v.title.isEmpty()) k.title = v.title;   // titles change; what the app knows about the video stays
+            if (!k.uploaded.isValid() || (k.status != Status::Done && v.uploaded.isValid())) k.uploaded = v.uploaded;
+            if (k.seconds == 0) k.seconds = v.seconds;
+            k.isNew = false;
+            merged << k;
+        } else {
+            v.isNew = markNew;
+            if (v.bytes <= 0) v.bytes = estimateBytes(v.seconds, c.options.quality);
+            v.chosen = c.options.newKinds.contains(kindKey(v.kind));
+            ++r.added;
+            r.chosen += v.chosen;
+            merged << v;
+        }
+    }
+    for (const Video& gone : std::as_const(known)) merged << gone;   // gone from YouTube: kept in the list
+    std::stable_sort(merged.begin(), merged.end(), [](const Video& a, const Video& b) { return a.uploaded > b.uploaded; });
+    c.videos = merged;
+    return r;
+}
+
+int findExisting(Channel& c)
+{
+    const QString dir = c.folder();
+    if (dir.isEmpty() || !QFileInfo(dir).isDir()) return 0;
+    static const QStringList kVideoExts = {QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"),
+                                           QStringLiteral("m4a"), QStringLiteral("mp3"), QStringLiteral("opus"),
+                                           QStringLiteral("mov"), QStringLiteral("avi")};
+    static const QRegularExpression idInName(QStringLiteral("\\[([A-Za-z0-9_-]{11})\\]"));
+    QHash<QString, QString> found;   // id -> file
+    QDirIterator it(dir, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo fi(it.next());
+        if (!kVideoExts.contains(fi.suffix().toLower())) continue;
+        QRegularExpressionMatchIterator all = idInName.globalMatch(fi.completeBaseName());
+        QString id;
+        while (all.hasNext()) id = all.next().captured(1);   // the last [id] in the name
+        if (!id.isEmpty()) found.insert(id, fi.absoluteFilePath());
+    }
+    int changed = 0;
+    for (Video& v : c.videos) {
+        const auto f = found.constFind(v.id);
+        if (f == found.cend()) continue;
+        if (v.status != Status::Done || v.file != *f) {
+            v.status = Status::Done;
+            v.file = *f;
+            v.note.clear();
+            v.chosen = true;
+            v.bytes = QFileInfo(*f).size();
+            ++changed;
+        }
+    }
+    return changed;
+}
+
+void applyOutcome(Channel& c, const QString& videoId, const Outcome& o)
+{
+    Video* v = c.find(videoId);
+    if (!v) return;
+    switch (o.code) {
+    case Outcome::Ok:
+        v->status = Status::Done;
+        v->note.clear();
+        if (!o.file.isEmpty()) v->file = o.file;
+        if (!o.title.isEmpty()) v->title = o.title;
+        if (o.uploaded.isValid()) v->uploaded = o.uploaded;
+        if (o.seconds > 0) v->seconds = o.seconds;
+        if (o.bytes > 0) v->bytes = o.bytes;
+        break;
+    case Outcome::Unavailable:
+        v->status = Status::Unavailable;
+        v->note = o.error;
+        break;
+    default:
+        v->status = Status::Failed;
+        v->note = o.error;
+    }
+}
+
+QStringList keepNewest(Channel& c)
+{
+    QStringList deleted;
+    const int keep = c.options.keepNewest;
+    if (keep <= 0) return deleted;
+    QList<Video*> done;
+    for (Video& v : c.videos)
+        if (v.status == Status::Done && !v.file.isEmpty()) done << &v;
+    std::stable_sort(done.begin(), done.end(), [](const Video* a, const Video* b) { return a->uploaded > b->uploaded; });
+    const QString root = QDir::cleanPath(c.folder());
+    for (int i = keep; i < done.size(); ++i) {
+        Video* v = done.at(i);
+        const QFileInfo fi(v->file);
+        // Only files inside the channel's own folder, and only those named after this video's id.
+        if (root.isEmpty() || !QDir::cleanPath(fi.absoluteFilePath()).startsWith(root + QLatin1Char('/'))) continue;
+        const QString base = fi.completeBaseName();
+        if (!base.contains(QLatin1Char('[') + v->id + QLatin1Char(']'))) continue;
+        const QDir dir = fi.absoluteDir();
+        for (const QFileInfo& sib : dir.entryInfoList(QDir::Files))
+            if (sib.fileName().startsWith(base)) QFile::remove(sib.absoluteFilePath());
+        deleted << v->title;
+        v->status = Status::None;
+        v->chosen = false;
+        v->file.clear();
+        v->note = QStringLiteral("Deleted to keep only the newest %1 videos.").arg(keep);
+    }
+    return deleted;
+}
+
 QJsonObject Channel::toJson() const
 {
     QJsonObject o;
@@ -128,6 +259,9 @@ QJsonObject Channel::toJson() const
     o[QLatin1String("name")] = name;
     o[QLatin1String("handle")] = handle;
     o[QLatin1String("url")] = url;
+    o[QLatin1String("description")] = description;
+    o[QLatin1String("avatar_url")] = avatarUrl;
+    o[QLatin1String("banner_url")] = bannerUrl;
     o[QLatin1String("options")] = options.toJson();
     if (lastChecked.isValid()) o[QLatin1String("last_checked")] = lastChecked.toUTC().toString(Qt::ISODate);
     QJsonArray vs;
@@ -156,6 +290,9 @@ Channel Channel::fromJson(const QJsonObject& o, const ChannelOptions& defaults)
     c.name = o.value(QLatin1String("name")).toString();
     c.handle = o.value(QLatin1String("handle")).toString();
     c.url = o.value(QLatin1String("url")).toString();
+    c.description = o.value(QLatin1String("description")).toString();
+    c.avatarUrl = o.value(QLatin1String("avatar_url")).toString();
+    c.bannerUrl = o.value(QLatin1String("banner_url")).toString();
     c.options = ChannelOptions::fromJson(o.value(QLatin1String("options")).toObject(), defaults);
     c.lastChecked = QDateTime::fromString(o.value(QLatin1String("last_checked")).toString(), Qt::ISODate);
     for (const QJsonValue& xv : o.value(QLatin1String("videos")).toArray()) {
@@ -175,6 +312,32 @@ Channel Channel::fromJson(const QJsonObject& o, const ChannelOptions& defaults)
         c.videos << v;
     }
     return c;
+}
+
+QList<Channel> loadChannels(const QString& path, const ChannelOptions& defaults)
+{
+    QList<Channel> out;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return out;
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    for (const QJsonValue& v : root.value(QLatin1String("channels")).toArray()) {
+        Channel c = Channel::fromJson(v.toObject(), defaults);
+        if (!c.id.isEmpty()) out << c;
+    }
+    return out;
+}
+
+bool saveChannels(const QString& path, const QList<Channel>& channels)
+{
+    QJsonArray list;
+    for (const Channel& c : channels) list.append(c.toJson());
+    QJsonObject root;
+    root[QLatin1String("version")] = 1;
+    root[QLatin1String("channels")] = list;
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return f.commit();
 }
 
 qint64 estimateBytes(int seconds, const QString& quality)

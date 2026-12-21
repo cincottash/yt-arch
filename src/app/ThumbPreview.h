@@ -12,6 +12,7 @@ public:
     explicit ThumbPreview(QWidget* parent = nullptr);
     void showVideo(const core::Video& v, const QString& sizeText);
     void setImage(const QImage& image);         // the real thumbnail, once it's there
+    QString videoId() const { return m_video.id; }
     int heightForWidth(int w) const override;
     bool hasHeightForWidth() const override { return true; }
 

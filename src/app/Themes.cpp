@@ -142,7 +142,7 @@ QTabBar::tab:hover { color: @text; }
 QTabWidget > QWidget > QWidget QLabel, QTabWidget QCheckBox { background: transparent; }
 QLabel#banner { background: @warn_bg; color: @warn; border: 1px solid @warn_border; border-radius: 6px; padding: 6px 10px; }
 QLabel#emptyText { color: @muted; font-size: 11pt; background: transparent; }
-QLabel#cardTitle[sub="true"] { color: @text; }
+QFrame#dropSpot { background: transparent; border: 2px dashed @accent; border-radius: 8px; }
 )");
     // Longest keys first, so "@accent" doesn't eat the start of "@accent_text".
     QStringList keys = t.colors.keys();

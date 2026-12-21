@@ -5,7 +5,9 @@
 #include "Engine.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
+#include <QTimer>
 #include <QObject>
 #include <QPair>
 
@@ -24,6 +26,8 @@ public:
 
     void setParallel(int n);                 // applies at once, also mid-run
     int parallel() const { return m_parallel; }
+    void setRetries(int n) { m_retries = qBound(0, n, 10); }        // a failed video is tried again this often
+    void setPauseSeconds(int s) { m_pauseMs = qBound(0, s, 600) * 1000; }   // between two videos starting
     void start(const QList<Job>& jobs);
     void pause();                            // active downloads stop; their partial files stay for Resume
     void resume();
@@ -42,7 +46,8 @@ public:
 
 signals:
     void jobStarted(const core::Job& job);
-    void jobFinished(const core::Job& job, bool ok, const QString& error);
+    void jobFinished(const core::Job& job, const core::Outcome& outcome);
+    void jobRetrying(const core::Job& job, const QString& error, int attempt);
     void changed();
     void allDone(bool stopped);
 
@@ -50,10 +55,15 @@ private:
     void fill();
     void sample();
     void onProgress(const QString& videoId, qint64 done, qint64 total);
-    void onFinished(const QString& videoId, bool ok, const QString& error);
+    void onFinished(const QString& videoId, const Outcome& outcome);
 
     Engine* m_engine;
     int m_parallel = 2;
+    int m_retries = 3;
+    int m_pauseMs = 0;
+    QHash<QString, int> m_attempts;          // video id -> failed attempts in this run
+    QElapsedTimer m_sinceStart;              // since the last video started (the pause between videos)
+    QTimer m_pauseTimer;
     State m_state = State::Idle;
     QList<Job> m_pending;
     QList<Active> m_active;

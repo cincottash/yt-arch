@@ -3,6 +3,8 @@
 #include "AppData.h"
 #include "Choices.h"
 #include "FileDialogs.h"
+#include "Net.h"
+#include "Tools.h"
 #include "core/Library.h"
 #include "core/Naming.h"
 
@@ -10,7 +12,9 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileInfo>
 #include <QFormLayout>
+#include <QStyle>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -96,9 +100,10 @@ const QList<QPair<QString, QString>>& sponsorChoices()
     return s;
 }
 
-SettingsDialog::SettingsDialog(Settings& s, bool sample, std::function<void()> onChange, QWidget* parent)
-    : QDialog(parent), m_s(s), m_snapshot(s), m_sample(sample), m_changed(std::move(onChange))
+SettingsDialog::SettingsDialog(Settings& s, bool sample, std::function<void()> onChange, Tools* tools, Net* net, QWidget* parent)
+    : QDialog(parent), m_s(s), m_snapshot(s), m_sample(sample), m_changed(std::move(onChange)), m_tools(tools), m_net(net)
 {
+    if (!m_sample) m_key = m_keyAtStart = secrets::load();
     setWindowTitle(QStringLiteral("Settings"));
     auto* lay = new QVBoxLayout(this);
     m_tabs = new QTabWidget;
@@ -316,7 +321,8 @@ QWidget* SettingsDialog::downloadsPage()
     });
     v->addWidget(row({auto_, hours, hoursUnit}));
     v->addWidget(note(QStringLiteral("To check while the app is closed, Windows' Task Scheduler can run "
-                                     "yt-arch.exe --update-all (comes with the command line in a later build).")));
+                                     "yt-arch.exe --update-all: it checks every channel, downloads what's chosen and "
+                                     "quits, with no window. Its log is update-all.log in the app data folder.")));
     v->addStretch();
     return page;
 }
@@ -338,10 +344,10 @@ QWidget* SettingsDialog::jellyfinPage()
     url->setPlaceholderText(QStringLiteral("http://localhost:8096"));
     connect(url, &QLineEdit::textChanged, this, [this](const QString& t) { m_s.jellyfinUrl = t.trimmed(); changed(); });
     form->addRow(QStringLiteral("Server Address"), url);
-    auto* key = new QLineEdit;
+    auto* key = new QLineEdit(m_key);
     key->setEchoMode(QLineEdit::Password);
     key->setPlaceholderText(QStringLiteral("Paste an API Key"));
-    key->setToolTip(QStringLiteral("Kept in Windows Credential Manager, never in a file."));
+    key->setToolTip(QStringLiteral("Kept in %1 when OK is clicked.").arg(secrets::where()));
     connect(key, &QLineEdit::textChanged, this, [this](const QString& t) { m_key = t.trimmed(); });
     auto* show = new QToolButton;
     show->setObjectName(QStringLiteral("link"));
@@ -360,9 +366,29 @@ QWidget* SettingsDialog::jellyfinPage()
     v->addLayout(form);
     v->addWidget(note(QStringLiteral("To make a key: in Jellyfin, open Dashboard, then API Keys, and click the + button.")));
     auto* test = new QPushButton(QStringLiteral("Test Connection"));
-    test->setEnabled(!m_sample);
-    if (m_sample) test->setToolTip(QStringLiteral("This preview build doesn't connect to anything yet."));
-    v->addWidget(row({test}));
+    test->setEnabled(!m_sample && m_net);
+    if (m_sample || !m_net) test->setToolTip(QStringLiteral("The sample channels don't connect to anything."));
+    auto* result = new QLabel;
+    result->setWordWrap(true);
+    connect(test, &QPushButton::clicked, this, [this, test, result, url] {
+        if (m_key.isEmpty()) {
+            result->setProperty("tone", QStringLiteral("err"));
+            result->setText(QStringLiteral("Paste an API key first."));
+            result->style()->polish(result);
+            return;
+        }
+        test->setEnabled(false);
+        result->setProperty("tone", QString());
+        result->setText(QStringLiteral("Connecting…"));
+        result->style()->polish(result);
+        m_net->jellyfinTest(url->text(), m_key, [test, result](bool ok, const QString& msg) {
+            test->setEnabled(true);
+            result->setProperty("tone", ok ? QString() : QStringLiteral("err"));
+            result->setText(msg);
+            result->style()->polish(result);
+        });
+    });
+    v->addWidget(row({test, result}));
     v->addStretch();
     return page;
 }
@@ -412,7 +438,23 @@ QWidget* SettingsDialog::toolsPage()
     for (int r = 0; r < 3; ++r) {
         table->setItem(r, 0, new QTableWidgetItem(tools.at(r)));
         table->setItem(r, 1, new QTableWidgetItem(QStringLiteral("–")));
-        table->setItem(r, 2, new QTableWidgetItem(QStringLiteral("Not Downloaded Yet")));
+        table->setItem(r, 2, new QTableWidgetItem(m_tools ? QStringLiteral("Looking…") : QStringLiteral("Not Downloaded Yet")));
+    }
+    auto showVersions = [this, table, tools](const QMap<QString, QString>& v) {
+        const QStringList missing = m_tools->missing();
+        for (int r = 0; r < 3; ++r) {
+            const QString t = tools.at(r);
+            table->item(r, 1)->setText(v.value(t).isEmpty() ? QStringLiteral("–") : v.value(t));
+            QString status = QStringLiteral("Ready");
+            if (missing.contains(t)) status = QStringLiteral("Not Downloaded Yet");
+            else if (!QFileInfo(m_tools->paths().ytdlp).absolutePath().startsWith(m_tools->folder()) && t == tools.at(0))
+                status = QStringLiteral("The System's Own");
+            table->item(r, 2)->setText(status);
+        }
+    };
+    if (m_tools) {
+        connect(m_tools, &Tools::versions, table, showVersions);
+        m_tools->readVersions();
     }
     table->verticalHeader()->hide();
     table->setShowGrid(false);
@@ -425,10 +467,28 @@ QWidget* SettingsDialog::toolsPage()
     table->setColumnWidth(1, 160);
     table->setFixedHeight(table->horizontalHeader()->sizeHint().height() + 3 * table->verticalHeader()->defaultSectionSize() + 4);
     v->addWidget(table);
-    auto* update = new QPushButton(QStringLiteral("Download Tools Now"));
-    update->setEnabled(!m_sample);
-    if (m_sample) update->setToolTip(QStringLiteral("This preview build doesn't download anything yet."));
-    v->addWidget(row({update}));
+    const bool anyMissing = m_tools && !m_tools->missing().isEmpty();
+    auto* update = new QPushButton(anyMissing || !m_tools ? QStringLiteral("Download Tools Now") : QStringLiteral("Update yt-dlp Now"));
+    update->setEnabled(m_tools != nullptr);
+    if (!m_tools) update->setToolTip(QStringLiteral("The sample channels need no download tools."));
+    auto* status = new QLabel;
+    status->setObjectName(QStringLiteral("muted"));
+    status->setWordWrap(true);
+    if (m_tools) {
+        connect(update, &QPushButton::clicked, this, [this, update] {
+            update->setEnabled(false);
+            if (!m_tools->missing().isEmpty()) m_tools->ensure();
+            else m_tools->updateYtDlp(false);
+        });
+        connect(m_tools, &Tools::progress, status, &QLabel::setText);
+        connect(m_tools, &Tools::finished, this, [this, update, status](bool ok, const QString& error) {
+            update->setEnabled(true);
+            update->setText(m_tools->missing().isEmpty() ? QStringLiteral("Update yt-dlp Now") : QStringLiteral("Download Tools Now"));
+            status->setText(ok ? QStringLiteral("Done.") : error);
+            m_tools->readVersions();
+        });
+    }
+    v->addWidget(row({update, status}));
     auto* autoUpdate = new QCheckBox(QStringLiteral("Keep yt-dlp Up to Date"));
     autoUpdate->setChecked(m_s.autoUpdateTools);
     autoUpdate->setToolTip(QStringLiteral("YouTube changes often and yt-dlp follows within days: a check for a newer "

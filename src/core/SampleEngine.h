@@ -29,6 +29,7 @@ private:
     struct Running {
         qint64 total = 0;
         qint64 done = 0;
+        QString file;
     };
     QHash<QString, Running> m_running;
     QHash<QString, qint64> m_partial;   // what a cancelled download had, so a restart carries on

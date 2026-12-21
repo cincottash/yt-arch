@@ -3,7 +3,13 @@
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "Themes.h"
+#include "Tools.h"
 #include "core/SampleEngine.h"
+#include "core/YtDlpEngine.h"
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -48,7 +54,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     s.defaults.folder = QStringLiteral("D:/Media/YouTube");   // a tidy example path for pictures
     core::SampleEngine engine;
     engine.bytesPerSecond = 60.0 * 1024 * 1024;
-    MainWindow w(s, &engine);
+    MainWindow w(s, &engine, nullptr);
     w.setAttribute(Qt::WA_DontShowOnScreen);
     w.setChannels(core::sampleChannels(sampleDefaults(s)));
     if (cli.isSet(QStringLiteral("channel"))) w.selectChannel(cli.value(QStringLiteral("channel")).toInt());
@@ -70,7 +76,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
         QWidget* target = &w;
         SettingsDialog* dlg = nullptr;
         if (cli.isSet(QStringLiteral("settings-page"))) {
-            dlg = new SettingsDialog(s, true, {}, &w);
+            dlg = new SettingsDialog(s, true, {}, nullptr, nullptr, &w);
             dlg->setAttribute(Qt::WA_DontShowOnScreen);
             dlg->showPage(SettingsDialog::Page(cli.value(QStringLiteral("settings-page")).toInt()));
             dlg->show();
@@ -111,17 +117,57 @@ int main(int argc, char* argv[])
     cli.addOption({QStringLiteral("fold"), QStringLiteral("With --screenshot: cards to fold, by title."), QStringLiteral("titles")});
     cli.addOption({QStringLiteral("download"), QStringLiteral("With --screenshot: a download running.")});
     cli.addOption({QStringLiteral("settings-page"), QStringLiteral("With --screenshot: the Settings window at this page."), QStringLiteral("n")});
+    cli.addOption({QStringLiteral("sample"), QStringLiteral("Open made-up sample channels whose downloads are only simulated (nothing is saved).")});
+    cli.addOption({QStringLiteral("update-all"), QStringLiteral("Check every channel and download what's chosen, with no window, then quit "
+                                                                "(for Windows Task Scheduler). The log goes to update-all.log in the app data folder.")});
     cli.process(app);
 
     if (cli.isSet(QStringLiteral("screenshot"))) return screenshot(app, cli);
 
-    if (appdata::resolve(cli.value(QStringLiteral("data-folder")), nullptr).isEmpty()) return 0;   // first run cancelled
+    const bool unattended = cli.isSet(QStringLiteral("update-all"));
+    if (unattended) {
+#ifdef Q_OS_WIN
+        // A Windows program with a window prints nothing; started from a console, it prints there.
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            freopen("CONOUT$", "w", stdout);
+            freopen("CONOUT$", "w", stderr);
+        }
+#endif
+        // Never the first-run window here: an unattended run needs the folder chosen before.
+        const QString remembered = cli.isSet(QStringLiteral("data-folder")) ? cli.value(QStringLiteral("data-folder")) : appdata::rememberedChoice();
+        if (remembered.isEmpty() || remembered == QLatin1String("<none>")) {
+            fprintf(stderr, "No app data folder chosen yet: start " APP_NAME " once normally first.\n");
+            return 2;
+        }
+        if (appdata::resolve(remembered, nullptr).isEmpty()) {
+            fprintf(stderr, "Can't use the app data folder %s\n", qPrintable(remembered));
+            return 2;
+        }
+    } else if (appdata::resolve(cli.value(QStringLiteral("data-folder")), nullptr).isEmpty()) {
+        return 0;   // first run cancelled
+    }
     Settings settings;
     settings.load(appdata::settingsFile());
 
-    core::SampleEngine engine;   // the preview build: made-up channels, simulated downloads
-    MainWindow w(settings, &engine);
-    w.setChannels(core::sampleChannels(sampleDefaults(settings)));
+    if (cli.isSet(QStringLiteral("sample"))) {
+        core::SampleEngine engine;   // made-up channels, simulated downloads
+        MainWindow w(settings, &engine, nullptr);
+        w.setChannels(core::sampleChannels(sampleDefaults(settings)));
+        w.show();
+        return app.exec();
+    }
+
+    Tools tools(QDir(appdata::folder()).filePath(QStringLiteral("tools")));
+    core::YtDlpEngine engine;
+    engine.setTools(tools.paths());
+    engine.setWorkFolder(QDir(appdata::folder()).filePath(QStringLiteral("work")));
+    MainWindow w(settings, &engine, &tools);
+    w.setChannels(core::loadChannels(QDir(appdata::folder()).filePath(QStringLiteral("channels.json")), settings.defaults));
+    if (unattended) {
+        QObject::connect(&w, &MainWindow::unattendedDone, &app, [&app](int code) { app.exit(code); });
+        QTimer::singleShot(0, &w, [&w] { w.runUnattended(); });
+        return app.exec();
+    }
     w.show();
     return app.exec();
 }

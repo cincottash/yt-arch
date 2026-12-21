@@ -15,6 +15,9 @@ void fields(Settings& s, F&& f)
 {
     f("theme", s.theme);
     f("folded_cards", s.foldedCards);
+    f("left_cards", s.leftCards);
+    f("right_cards", s.rightCards);
+    f("lock_cards", s.lockCards);
     f("detailed_log", s.detailedLog);
     f("always_on_top", s.alwaysOnTop);
     f("show_thumbnails", s.showThumbnails);
@@ -115,6 +118,9 @@ void Settings::resetView()
     const Settings d;
     theme = d.theme;
     foldedCards = d.foldedCards;
+    leftCards = d.leftCards;
+    rightCards = d.rightCards;
+    lockCards = d.lockCards;
     detailedLog = d.detailedLog;
     alwaysOnTop = d.alwaysOnTop;
     showThumbnails = d.showThumbnails;

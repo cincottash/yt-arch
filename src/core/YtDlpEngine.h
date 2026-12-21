@@ -1,0 +1,76 @@
+// The real engine: runs yt-dlp (with ffmpeg, and Deno for YouTube's scripts) as separate programs. Listing a channel
+// reads its Videos, Shorts and Live tabs without downloading anything; downloading writes the video, its subtitles,
+// its thumbnail and Jellyfin's info file next to it.
+#pragma once
+
+#include "Engine.h"
+
+#include <QHash>
+#include <QProcess>
+#include <functional>
+#include <memory>
+
+namespace core {
+
+struct ToolPaths {
+    QString ytdlp;          // the yt-dlp program
+    QString ffmpegDir;      // the folder with ffmpeg and ffprobe (empty: on PATH)
+    QString denoDir;        // the folder with deno (empty: on PATH)
+};
+
+class YtDlpEngine : public Engine {
+    Q_OBJECT
+public:
+    explicit YtDlpEngine(QObject* parent = nullptr);
+    ~YtDlpEngine() override;
+    bool isSample() const override { return false; }
+    void setTools(const ToolPaths& t) { m_tools = t; }
+    const ToolPaths& tools() const { return m_tools; }
+    void setWorkFolder(const QString& dir) { m_work = dir; }   // yt-dlp's info files, read and deleted at once
+
+    void lookUp(const QString& url) override;
+    void check(const Channel& c) override;
+    void start(const Job& job) override;
+    void cancel(const QString& videoId) override;
+    void cancelAll() override;
+    int running() const { return int(m_runs.size()); }
+
+    // The pieces, public for tests.
+    static QString formatFor(const QString& quality, const QString& format);
+    static QString outputTemplate(const Job& job, const QString& layout);
+    static QStringList downloadArgs(const Job& job, const EngineOptions& o, const QString& ffmpegDir, const QString& infoDir,
+                                    qint64 limitBytesPerSecond);
+    static QStringList listingArgs(const QString& tabUrl, const EngineOptions& o);
+    // Reads one tab's listing (yt-dlp -J --flat-playlist) into c: the channel's details, and its uploads appended.
+    static bool parseListing(const QByteArray& json, Kind kind, Channel* c, QString* error);
+    // What a yt-dlp error means for the video: Failed (tried again) or Unavailable (not without changes), and a
+    // note in plain words.
+    static Outcome::Code classify(const QString& error, QString* note);
+    // One progress line from the template in downloadArgs: "[yta] <done> <total> <estimate>".
+    static bool parseProgress(const QString& line, qint64* done, qint64* total);
+
+private:
+    struct Run {
+        QProcess* proc = nullptr;
+        Job job;
+        qint64 base = 0, lastDone = 0, lastTotal = 0;   // several files (video, then sound) add up
+        QString file;
+        QStringList errors;
+        QByteArray outBuf;
+        bool cancelled = false;
+    };
+    struct Listing;
+    QProcess* newProcess();
+    void list(const QString& baseUrl, std::function<void(bool, const Channel&, const QString&)> done);
+    void listNext(std::shared_ptr<Listing> l);
+    void onOutput(Run* r);
+    void onDone(Run* r, int exitCode);
+    void killTree(QProcess* p, bool wait);
+
+    ToolPaths m_tools;
+    QString m_work;
+    QHash<QString, Run*> m_runs;
+    QList<QProcess*> m_listings;
+};
+
+}  // namespace core

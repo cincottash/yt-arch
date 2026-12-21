@@ -1,8 +1,13 @@
 #include "MainWindow.h"
 
 #include "AppData.h"
+#include "CardMover.h"
 #include "Choices.h"
 #include "FileDialogs.h"
+#include "Net.h"
+#include "Tools.h"
+#include "core/Nfo.h"
+#include "core/YtDlpEngine.h"
 #include "SettingsDialog.h"
 #include "Themes.h"
 #include "ThumbPreview.h"
@@ -197,9 +202,16 @@ QString kindsText(const QList<QAction*>& acts, const QString& all, const QString
 
 }  // namespace
 
-MainWindow::MainWindow(Settings& s, core::Engine* engine, QWidget* parent)
-    : QMainWindow(parent), m_s(s), m_engine(engine)
+MainWindow::MainWindow(Settings& s, core::Engine* engine, Tools* tools, QWidget* parent)
+    : QMainWindow(parent), m_s(s), m_engine(engine), m_tools(tools)
 {
+    m_net = new Net(this);
+    m_channelsSaveTimer.setSingleShot(true);
+    m_channelsSaveTimer.setInterval(800);
+    connect(&m_channelsSaveTimer, &QTimer::timeout, this, [this] {
+        if (!core::saveChannels(QDir(appdata::folder()).filePath(QStringLiteral("channels.json")), channels()))
+            log(QStringLiteral("Couldn't save the channel list in %1.").arg(QDir::toNativeSeparators(appdata::folder())));
+    });
     for (Qt::UIEffect e : {Qt::UI_AnimateMenu, Qt::UI_FadeMenu, Qt::UI_AnimateCombo, Qt::UI_AnimateTooltip, Qt::UI_FadeTooltip})
         m_effectsDefault.insert(int(e), QApplication::isEffectEnabled(e));
 
@@ -224,6 +236,7 @@ MainWindow::MainWindow(Settings& s, core::Engine* engine, QWidget* parent)
         if (!all.isEmpty()) {
             log(QStringLiteral("Checking every channel for new videos (every %1).")
                     .arg(core::fmt::countOf(m_s.autoCheckHours, QStringLiteral("hour"), QStringLiteral("hours"))));
+            m_startAfterCheck = m_queue->state() == core::DownloadQueue::State::Idle;
             checkChannels(all);
         }
     });
@@ -244,6 +257,7 @@ MainWindow::MainWindow(Settings& s, core::Engine* engine, QWidget* parent)
     v->addWidget(buildBottom());
     setCentralWidget(central);
     buildMenus();
+    setupCardMover();
 
     connect(engine, &core::Engine::lookedUp, this, &MainWindow::onLookedUp);
     connect(engine, &core::Engine::lookUpFailed, this, &MainWindow::onLookUpFailed);
@@ -252,9 +266,65 @@ MainWindow::MainWindow(Settings& s, core::Engine* engine, QWidget* parent)
     connect(m_queue, &core::DownloadQueue::jobStarted, this, &MainWindow::onJobStarted);
     connect(m_queue, &core::DownloadQueue::jobFinished, this, &MainWindow::onJobFinished);
     connect(m_queue, &core::DownloadQueue::allDone, this, &MainWindow::onAllDone);
+    connect(m_queue, &core::DownloadQueue::jobRetrying, this, [this](const core::Job& job, const QString& error, int attempt) {
+        QString note;
+        core::YtDlpEngine::classify(error, &note);
+        log(QStringLiteral("“%1” failed (%2). Trying again later (attempt %3 of %4).")
+                .arg(job.title, note.isEmpty() ? error : note)
+                .arg(attempt + 1)
+                .arg(m_s.retries + 1));
+        if (Channel* c = channelById(job.channelId))
+            if (Video* v = c->find(job.videoId)) v->status = Status::Waiting;
+        m_model->setProgress(job.videoId, -1);
+        m_model->refreshVideo(job.videoId);
+    });
     connect(engine, &core::Engine::progress, this, [this](const QString& id, qint64 done, qint64 total) {
         if (total > 0) m_model->setProgress(id, int(done * 100 / total));
     });
+    connect(engine, &core::Engine::notice, this, [this](const QString& text) {
+        m_banner->setText(text);
+        m_banner->show();
+        log(text);
+    });
+    connect(engine, &core::Engine::detail, this, [this](const QString& text) { log(text, true); });
+    connect(m_net, &Net::thumbnailReady, this, [this](const QString& id, const QImage& img) {
+        if (m_preview->isVisible() && m_preview->videoId() == id) m_preview->setImage(img);
+    });
+    if (m_tools) {
+        connect(m_tools, &Tools::progress, this, [this](const QString& text) {
+            log(text, true);
+            if (m_queue->state() == core::DownloadQueue::State::Idle) m_progTitle->setText(text);
+        });
+        connect(m_tools, &Tools::finished, this, [this](bool ok, const QString& error) {
+            const QList<std::function<void()>> then = m_afterTools;
+            m_afterTools.clear();
+            if (auto* yt = qobject_cast<core::YtDlpEngine*>(m_engine)) yt->setTools(m_tools->paths());
+            updateProgress();
+            if (!ok) {
+                log(error);
+                m_preparing = false;
+                // yt-dlp couldn't update itself: carry on with the copy there is. Anything missing: stop here.
+                if (!m_tools->missing().isEmpty()) {
+                    m_addBtn->setEnabled(true);
+                    m_addBtn->setText(QStringLiteral("Add"));
+                    m_lookingUp.clear();
+                    m_checking.clear();
+                    m_startAfterCheck = false;
+                    refreshChannelList();
+                    updateButtons();
+                    if (m_headless) {
+                        finishUnattended(2);
+                        return;
+                    }
+                    QMessageBox::warning(this, QStringLiteral("Download Tools"),
+                                         error + QStringLiteral("\n\nSettings, Download Tools can try again."));
+                    return;
+                }
+            }
+            for (const auto& f : then) f();
+        });
+    }
+    applyEngineOptions();
 
     for (const QString& name : m_s.foldedCards) setCardOpen(name, false, false);
     updateStretch();
@@ -309,13 +379,16 @@ QFrame* MainWindow::makeCard(const QString& title, QVBoxLayout** body, QLabel** 
     auto* lay = new QVBoxLayout(frame);
     lay->setContentsMargins(14, 10, 14, 12);
     lay->setSpacing(8);
-    auto* head = new QHBoxLayout;
+    // The title row: a click on it folds the card, a drag from it moves the card (CardMover).
+    auto* headRow = new QWidget;
+    auto* head = new QHBoxLayout(headRow);
+    head->setContentsMargins(0, 0, 0, 0);
     auto* t = new QLabel(title);
     t->setObjectName(QStringLiteral("cardTitle"));
     head->addWidget(t, 1);
     auto* toggle = linkButton(QStringLiteral("Hide ▾"));
     head->addWidget(toggle);
-    lay->addLayout(head);
+    lay->addWidget(headRow);
     auto* b = new QWidget;
     auto* bl = new QVBoxLayout(b);
     bl->setContentsMargins(0, 0, 0, 0);
@@ -323,7 +396,7 @@ QFrame* MainWindow::makeCard(const QString& title, QVBoxLayout** body, QLabel** 
     lay->addWidget(b, 1);
     *body = bl;
     if (titleLabel) *titleLabel = t;
-    m_cards.insert(title, {frame, b, toggle});
+    m_cards.insert(title, {frame, b, toggle, headRow});
     connect(toggle, &QToolButton::clicked, this, [this, title] {
         const Card& c = m_cards[title];
         setCardOpen(title, !c.body->isVisibleTo(c.frame));
@@ -359,6 +432,30 @@ void MainWindow::updateStretch()
     const bool channels = !m_s.foldedCards.contains(kChannels);
     m_leftCol->setStretchFactor(m_channelsCard, channels ? 1 : 0);
     m_leftCol->setStretch(m_leftCol->count() - 1, channels ? 0 : 1);
+}
+
+void MainWindow::setupCardMover()
+{
+    m_mover = new CardMover(this);
+    m_mover->addColumn(QStringLiteral("left"), m_leftCol, m_leftScroll->widget(), m_leftScroll);
+    m_mover->addColumn(QStringLiteral("right"), m_rightCol, m_rightWidget, m_rightWidget);
+    for (const QString& t : {kAdd, kChannels, kOptions})
+        m_mover->addCard(QStringLiteral("left"), m_cards[t].frame, t, m_cards[t].head);
+    for (const QString& t : {kVideos, kProgress, kActivity})
+        m_mover->addCard(QStringLiteral("right"), m_cards[t].frame, t, m_cards[t].head);
+    m_mover->applyOrder(QStringLiteral("left"), m_s.leftCards);
+    m_mover->applyOrder(QStringLiteral("right"), m_s.rightCards);
+    m_mover->setLocked(m_s.lockCards);
+    connect(m_mover, &CardMover::moved, this, [this](const QString& column) {
+        if (column == QLatin1String("left")) m_s.leftCards = m_mover->order(column);
+        else m_s.rightCards = m_mover->order(column);
+        updateStretch();
+        saveSettingsSoon();
+    });
+    connect(m_mover, &CardMover::clicked, this, [this](const QString& title) {
+        const Card& c = m_cards[title];
+        setCardOpen(title, !c.body->isVisibleTo(c.frame));
+    });
 }
 
 QWidget* MainWindow::buildHeader()
@@ -535,7 +632,26 @@ QWidget* MainWindow::buildLeft()
     kr->addWidget(m_csKeepUnit);
     kr->addStretch();
     form->addRow(keepRow);
-    connect(m_csKeep, &QCheckBox::toggled, this, &MainWindow::channelOptionsChanged);
+    connect(m_csKeep, &QCheckBox::toggled, this, [this](bool on) {
+        // The one option that deletes files: asked once, when it's turned on.
+        const Channel* c = current();
+        if (on && !m_loadingOptions && c && c->options.keepNewest == 0) {
+            QMessageBox box(QMessageBox::Warning, QStringLiteral("Keep Only the Newest"),
+                            QStringLiteral("Keep only the newest %1 videos of %2?").arg(m_csKeepCount->value()).arg(c->name),
+                            QMessageBox::NoButton, this);
+            box.setInformativeText(QStringLiteral("After each download, older downloaded videos of this channel are deleted "
+                                                  "from the library folder, with their info files and pictures."));
+            QPushButton* yes = box.addButton(QStringLiteral("Keep Only the Newest"), QMessageBox::AcceptRole);
+            box.addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
+            box.exec();
+            if (box.clickedButton() != yes) {
+                const QSignalBlocker block(m_csKeep);
+                m_csKeep->setChecked(false);
+                return;
+            }
+        }
+        channelOptionsChanged();
+    });
     connect(m_csKeepCount, &QSpinBox::valueChanged, this, [this](int n) {
         m_csKeepUnit->setText(n == 1 ? QStringLiteral("Video") : QStringLiteral("Videos"));
         if (!m_loadingOptions) m_csKeep->setChecked(true);   // typing a number turns the option on
@@ -570,6 +686,7 @@ QWidget* MainWindow::buildLeft()
 QWidget* MainWindow::buildRight()
 {
     auto* col = new QWidget;
+    m_rightWidget = col;
     m_rightCol = new QVBoxLayout(col);
     m_rightCol->setContentsMargins(0, 0, 0, 0);
     m_rightCol->setSpacing(12);
@@ -642,9 +759,18 @@ QWidget* MainWindow::buildRight()
     m_table->verticalHeader()->setDefaultSectionSize(30);
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    // Every column's width can be dragged. The Title column takes what's left of the list's width when the window
+    // or another column changes size; dragging Title's own edge sets its width.
     QHeaderView* hh = m_table->horizontalHeader();
-    hh->setSectionResizeMode(VideoModel::Title, QHeaderView::Stretch);
+    hh->setSectionResizeMode(QHeaderView::Interactive);
+    hh->setStretchLastSection(false);
+    hh->setMinimumSectionSize(50);
     hh->setSectionsMovable(false);
+    connect(hh, &QHeaderView::sectionResized, this, [this](int section, int, int) {
+        if (m_fittingColumns) return;
+        if (section != VideoModel::Title) fitTitleColumn();
+        saveSettingsSoon();
+    });
     hh->resizeSection(VideoModel::Uploaded, 110);
     hh->resizeSection(VideoModel::Length, 80);
     hh->resizeSection(VideoModel::Size, 90);
@@ -978,6 +1104,15 @@ void MainWindow::buildMenus()
         applyOpacity();
         saveSettingsSoon();
     });
+    m_lockAct = m_viewMenu->addAction(QStringLiteral("&Lock Cards"));
+    m_lockAct->setCheckable(true);
+    m_lockAct->setChecked(m_s.lockCards);
+    m_lockAct->setToolTip(QStringLiteral("Cards can't be dragged to another place while this is on."));
+    connect(m_lockAct, &QAction::toggled, this, [this](bool on) {
+        m_s.lockCards = on;
+        if (m_mover) m_mover->setLocked(on);
+        saveSettingsSoon();
+    });
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(QStringLiteral("&Reset View Options"), this, &MainWindow::resetView);
 
@@ -1066,8 +1201,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* e)
         auto* w = static_cast<QWidget*>(watched);
         if (followsOpacity(w)) w->setWindowOpacity(m_s.windowOpacity / 100.0);
     }
-    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize)
+    if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize) {
         m_emptyText->setGeometry(m_table->viewport()->rect().adjusted(20, 20, -20, -20));
+        fitTitleColumn();
+    }
     return QMainWindow::eventFilter(watched, e);
 }
 
@@ -1254,7 +1391,7 @@ void MainWindow::addChannel()
     m_addBtn->setText(QStringLiteral("Looking Up…"));
     showNote(QStringLiteral("Looking up %1 and listing its videos…").arg(core::channelLabel(url)), QString());
     log(QStringLiteral("Looking up %1…").arg(url));
-    m_engine->lookUp(url);
+    withTools([this, url] { m_engine->lookUp(url); });
 }
 
 void MainWindow::onLookedUp(const QString& url, const core::Channel& found)
@@ -1285,6 +1422,10 @@ void MainWindow::onLookedUp(const QString& url, const core::Channel& found)
         v.chosen = chosen < limit && c->options.newKinds.contains(core::kindKey(v.kind));
         chosen += v.chosen;
     }
+    const int existing = m_engine->isSample() ? 0 : core::findExisting(*c);   // added again: its videos are found
+    if (existing > 0)
+        log(QStringLiteral("%1: %2 already in the library folder.")
+                .arg(c->name, core::fmt::countOf(existing, QStringLiteral("video"), QStringLiteral("videos"))));
     m_channels << c;
     refreshChannelList();
     selectChannel(int(m_channels.size()) - 1);
@@ -1313,62 +1454,57 @@ void MainWindow::onLookUpFailed(const QString& url, const QString& reason)
 void MainWindow::checkChannels(const QList<int>& indexes)
 {
     int started = 0;
+    QList<Channel> toCheck;
     for (int i : indexes) {
         if (i < 0 || i >= m_channels.size()) continue;
         const Channel& c = *m_channels.at(i);
         if (m_checking.contains(c.id)) continue;
         m_checking.insert(c.id);
-        m_engine->check(c);
+        toCheck << c;
         ++started;
     }
     if (!started) return;
+    withTools([this, toCheck] {
+        for (const Channel& c : toCheck)
+            if (m_checking.contains(c.id)) m_engine->check(c);
+    });
     log(QStringLiteral("Checking %1 for new videos…")
             .arg(started == 1 ? m_channels.at(indexes.first())->name : core::fmt::countOf(started, QStringLiteral("channel"), QStringLiteral("channels"))));
     refreshChannelList();
     updateButtons();
 }
 
-void MainWindow::onChecked(const QString& channelId, const QList<core::Video>& uploads)
+void MainWindow::onChecked(const QString& channelId, const core::Channel& fresh)
 {
     m_checking.remove(channelId);
     Channel* c = channelById(channelId);
     if (c) {
-        QHash<QString, Video> known;
-        for (const Video& v : c->videos) known.insert(v.id, v);
-        QList<Video> merged;
-        int added = 0, chosen = 0;
-        for (Video v : uploads) {
-            if (known.contains(v.id)) {
-                Video k = known.take(v.id);
-                k.title = v.title;   // titles change; what the app knows about the video stays
-                k.isNew = false;
-                merged << k;
-            } else {
-                v.isNew = true;
-                v.bytes = core::estimateBytes(v.seconds, c->options.quality);
-                v.chosen = c->options.newKinds.contains(core::kindKey(v.kind));
-                ++added;
-                chosen += v.chosen;
-                merged << v;
-            }
-        }
-        for (const Video& gone : std::as_const(known)) merged << gone;   // removed from YouTube: kept in the list
-        std::stable_sort(merged.begin(), merged.end(), [](const Video& a, const Video& b) { return a.uploaded > b.uploaded; });
         const bool shown = c == current();
-        c->videos = merged;
+        if (!fresh.name.isEmpty()) c->name = fresh.name;
+        if (!fresh.description.isEmpty()) c->description = fresh.description;
+        if (!fresh.avatarUrl.isEmpty()) c->avatarUrl = fresh.avatarUrl;
+        if (!fresh.bannerUrl.isEmpty()) c->bannerUrl = fresh.bannerUrl;
+        const core::MergeResult r = core::mergeUploads(*c, fresh.videos, true);
+        const int found = m_engine->isSample() ? 0 : core::findExisting(*c);
         c->lastChecked = QDateTime::currentDateTime();
         if (shown) {
             m_model->refresh();
             updateSummary();
         }
-        if (added == 0) log(QStringLiteral("%1: no new videos.").arg(c->name));
+        if (r.added == 0) log(QStringLiteral("%1: no new videos.").arg(c->name));
         else log(QStringLiteral("%1: %2, %3 chosen for download.")
-                     .arg(c->name, core::fmt::countOf(added, QStringLiteral("new video"), QStringLiteral("new videos")), core::fmt::count(chosen)));
+                     .arg(c->name, core::fmt::countOf(r.added, QStringLiteral("new video"), QStringLiteral("new videos")), core::fmt::count(r.chosen)));
+        if (found > 0)
+            log(QStringLiteral("%1: %2 already in the library folder.").arg(c->name, core::fmt::countOf(found, QStringLiteral("video"), QStringLiteral("videos"))));
         saveChannelsSoon();
     }
     refreshChannelList();
     updateButtons();
     updateProgress();
+    if (m_checking.isEmpty() && m_startAfterCheck) {
+        m_startAfterCheck = false;
+        startDownload();
+    }
 }
 
 void MainWindow::onCheckFailed(const QString& channelId, const QString& reason)
@@ -1378,6 +1514,10 @@ void MainWindow::onCheckFailed(const QString& channelId, const QString& reason)
     log(QStringLiteral("Couldn't check %1: %2").arg(c ? c->name : channelId, reason));
     refreshChannelList();
     updateButtons();
+    if (m_checking.isEmpty() && m_startAfterCheck) {
+        m_startAfterCheck = false;
+        startDownload();
+    }
 }
 
 void MainWindow::removeChannel(int index)
@@ -1570,6 +1710,10 @@ void MainWindow::showPreview(int proxyRow)
         return;
     }
     m_preview->showVideo(*v, v->bytes > 0 ? core::fmt::size(v->bytes, m_s.dataUnit) : QString());
+    if (!m_engine->isSample()) {
+        const QImage img = m_net->thumbnail(v->id);   // the real thumbnail; until it arrives, the stand-in
+        if (!img.isNull()) m_preview->setImage(img);
+    }
     const QWidget* vp = m_table->viewport();
     const int w = qBound(220, vp->width() * 34 / 100, 340);
     const int h = qMin(m_preview->heightForWidth(w), qMax(120, vp->height() - 16));
@@ -1580,6 +1724,19 @@ void MainWindow::showPreview(int proxyRow)
     y = qBound(8, y, qMax(8, vp->height() - h - 8));
     // At the list's right edge, below (or above) the hovered row, so the row itself stays readable.
     m_preview->move(qMax(8, vp->width() - w - 12), y);
+}
+
+void MainWindow::fitTitleColumn()
+{
+    QHeaderView* hh = m_table->horizontalHeader();
+    int others = 0;
+    for (int i = 0; i < VideoModel::ColumnCount; ++i)
+        if (i != VideoModel::Title) others += hh->sectionSize(i);
+    const int want = qMax(200, m_table->viewport()->width() - others);
+    if (hh->sectionSize(VideoModel::Title) == want) return;
+    m_fittingColumns = true;
+    hh->resizeSection(VideoModel::Title, want);
+    m_fittingColumns = false;
 }
 
 void MainWindow::updateSummary()
@@ -1638,9 +1795,79 @@ void MainWindow::updateShowButton()
 // ---------------------------------------------------------------------------------------------------------------
 // Downloads
 
+void MainWindow::withTools(std::function<void()> then)
+{
+    if (!m_tools) {
+        then();
+        return;
+    }
+    if (m_tools->missing().isEmpty() && !m_tools->busy()) {
+        if (auto* yt = qobject_cast<core::YtDlpEngine*>(m_engine)) yt->setTools(m_tools->paths());
+        then();
+        return;
+    }
+    m_afterTools << then;
+    if (!m_tools->busy()) {
+        log(QStringLiteral("Fetching the download tools (%1) into the app data folder. This happens once.")
+                .arg(m_tools->missing().join(QStringLiteral(", "))));
+        m_tools->ensure();
+    }
+}
+
+void MainWindow::applyEngineOptions()
+{
+    core::EngineOptions o;
+    o.layout = m_s.layout;
+    o.writeNfo = m_s.writeNfo;
+    o.saveArt = m_s.saveArt;
+    o.embedChapters = m_s.embedChapters;
+    o.embedSubtitles = m_s.embedSubtitles;
+    o.cookiesBrowser = m_s.cookiesBrowser;
+    o.limitBytesPerSecond = qint64(m_s.limitMBps) * 1024 * 1024;
+    m_engine->setOptions(o);
+    m_queue->setParallel(m_s.parallel);
+    m_queue->setRetries(m_s.retries);
+    m_queue->setPauseSeconds(m_s.pauseSeconds);
+}
+
+void MainWindow::writeChannelArt(const core::Channel& c)
+{
+    if (m_engine->isSample() || c.folder().isEmpty()) return;
+    if (m_s.writeNfo) core::nfo::writeShow(c);
+    if (m_s.saveArt) {
+        m_net->saveImage(c.avatarUrl, QDir(c.folder()).filePath(QStringLiteral("poster.jpg")));
+        m_net->saveImage(c.bannerUrl, QDir(c.folder()).filePath(QStringLiteral("fanart.jpg")));
+    }
+}
+
+QList<core::Channel> MainWindow::channels() const
+{
+    QList<Channel> out;
+    for (const auto& c : m_channels) out << *c;
+    return out;
+}
+
 void MainWindow::startDownload()
 {
+    if (m_queue->state() != core::DownloadQueue::State::Idle || m_preparing) return;
+    m_preparing = true;
+    updateButtons();
+    withTools([this] {
+        if (m_tools && m_s.autoUpdateTools && !m_tools->busy()) {
+            m_afterTools << [this] { beginDownload(); };
+            m_tools->updateYtDlp(true);
+        } else {
+            beginDownload();
+        }
+    });
+}
+
+void MainWindow::beginDownload()
+{
+    m_preparing = false;
     if (m_queue->state() != core::DownloadQueue::State::Idle) return;
+    m_banner->hide();
+    applyEngineOptions();
     QList<core::Job> jobs;
     QStringList noFolder;
     for (const auto& cp : std::as_const(m_channels)) {
@@ -1659,6 +1886,8 @@ void MainWindow::startDownload()
             j.title = v.title;
             j.bytes = v.bytes;
             j.options = c.options;
+            j.showFolder = c.folder();
+            j.placeOnDay = core::naming::placeOnDay(c, v);
             j.target = QDir(c.options.folder).filePath(core::naming::relativeBase(c, v, m_s.layout));
             v.status = Status::Waiting;
             v.note.clear();
@@ -1672,6 +1901,10 @@ void MainWindow::startDownload()
     }
     if (jobs.isEmpty()) {
         updateButtons();
+        if (m_headless) {
+            log(QStringLiteral("Nothing new to download."));
+            finishUnattended(0);
+        }
         return;
     }
     m_model->refresh();
@@ -1747,19 +1980,17 @@ void MainWindow::onJobStarted(const core::Job& job)
     log(QStringLiteral("Downloading “%1” (%2)…").arg(job.title, job.channelName), true);
 }
 
-void MainWindow::onJobFinished(const core::Job& job, bool ok, const QString& error)
+void MainWindow::onJobFinished(const core::Job& job, const core::Outcome& o)
 {
     m_model->setProgress(job.videoId, -1);
     if (Channel* c = channelById(job.channelId)) {
-        if (Video* v = c->find(job.videoId)) {
-            v->status = ok ? Status::Done : Status::Failed;
-            v->note = ok ? QString() : error;
-            if (ok) v->file = job.target + QLatin1Char('.') + job.options.format;
-        }
+        core::applyOutcome(*c, job.videoId, o);
+        if (o.code == core::Outcome::Ok) writeChannelArt(*c);   // tvshow.nfo, poster and background, once
     }
     m_model->refreshVideo(job.videoId);
-    if (ok) log(QStringLiteral("Downloaded “%1” (%2).").arg(job.title, job.channelName), true);
-    else log(QStringLiteral("Couldn't download “%1” (%2): %3").arg(job.title, job.channelName, error));
+    if (o.code == core::Outcome::Ok) log(QStringLiteral("Downloaded “%1” (%2).").arg(job.title, job.channelName), true);
+    else if (o.code == core::Outcome::Unavailable) log(QStringLiteral("“%1” (%2) isn't available: %3").arg(job.title, job.channelName, o.error));
+    else log(QStringLiteral("Couldn't download “%1” (%2): %3").arg(job.title, job.channelName, o.error));
     refreshChannelList();
     updateSummary();
     saveChannelsSoon();
@@ -1781,10 +2012,36 @@ void MainWindow::onAllDone(bool stopped)
         log(QStringLiteral("Download stopped: %1. The rest stays chosen for the next Start.").arg(counts));
     } else {
         log(QStringLiteral("Download finished: %1.").arg(counts));
-        if (m_s.jellyfinRefresh) log(QStringLiteral("Jellyfin's library refresh comes with the real downloads (not in this preview)."));
+        if (!m_engine->isSample()) {
+            for (const auto& c : std::as_const(m_channels)) {
+                const QStringList gone = core::keepNewest(*c);
+                if (!gone.isEmpty())
+                    log(QStringLiteral("%1: deleted %2 to keep only the newest %3.")
+                            .arg(c->name, core::fmt::countOf(gone.size(), QStringLiteral("older video"), QStringLiteral("older videos")))
+                            .arg(c->options.keepNewest));
+            }
+            m_model->refresh();
+            refreshChannelList();
+            saveChannelsSoon();
+        }
+        const QString key = secrets::load();
+        if (m_s.jellyfinRefresh && m_queue->finishedCount() > 0 && !m_engine->isSample()) {
+            if (key.isEmpty()) {
+                log(QStringLiteral("Jellyfin wasn't asked to refresh: no API key yet (Settings, Jellyfin Server)."));
+            } else {
+                m_net->jellyfinRefresh(m_s.jellyfinUrl, key, [this](bool ok, const QString& msg) {
+                    log(ok ? msg : QStringLiteral("Jellyfin wasn't refreshed: %1").arg(msg));
+                });
+            }
+        }
     }
     updateButtons();
     updateProgress();
+    if (m_headless) {
+        // A moment for the Jellyfin refresh's answer, then the end.
+        QTimer::singleShot(3000, this, [this] { finishUnattended(m_queue->failedCount() > 0 ? 1 : 0); });
+        return;
+    }
     if (!stopped && m_s.afterDownload != QLatin1String("nothing")) afterDownload();
 }
 
@@ -1842,7 +2099,7 @@ void MainWindow::updateButtons()
         channelsLeft += n > 0;
         if (n > 0 && c->options.folder.isEmpty()) noFolder << c->name;
     }
-    m_startBtn->setEnabled(idle && left > 0 && noFolder.size() < channelsLeft);
+    m_startBtn->setEnabled(idle && !m_preparing && left > 0 && noFolder.size() < channelsLeft);
     m_pauseBtn->setEnabled(!idle);
     m_pauseBtn->setText(st == core::DownloadQueue::State::Paused ? QStringLiteral("Resume Download") : QStringLiteral("Pause Download"));
     m_pauseBtn->setToolTip(st == core::DownloadQueue::State::Paused
@@ -1851,7 +2108,9 @@ void MainWindow::updateButtons()
     m_stopBtn->setEnabled(!idle);
     m_checkBtn->setEnabled(!m_channels.isEmpty() && m_checking.size() < m_channels.size());
     QString note;
-    if (idle) {
+    if (m_preparing) {
+        note = QStringLiteral("Getting the download tools ready…");
+    } else if (idle) {
         if (m_channels.isEmpty()) note = QStringLiteral("Add a channel first.");
         else if (left == 0) note = QStringLiteral("Nothing to download: tick videos in the list.");
         else if (!noFolder.isEmpty()) note = QStringLiteral("Choose a Save To folder for %1.").arg(noFolder.join(QStringLiteral(", ")));
@@ -1924,7 +2183,7 @@ void MainWindow::updateProgress()
 void MainWindow::openSettings(int page)
 {
     SettingsDialog d(m_s, m_engine->isSample(), [this] {
-        m_queue->setParallel(m_s.parallel);
+        applyEngineOptions();
         if (m_s.autoCheck) {
             if (!m_autoCheckTimer.isActive() || m_autoCheckTimer.interval() != m_s.autoCheckHours * 3600 * 1000)
                 m_autoCheckTimer.start(m_s.autoCheckHours * 3600 * 1000);
@@ -1932,11 +2191,23 @@ void MainWindow::openSettings(int page)
             m_autoCheckTimer.stop();
         }
         updateButtons();
-    }, this);
+    }, m_tools, m_net, this);
     d.showPage(SettingsDialog::Page(page));
     if (d.exec() == QDialog::Accepted) {
-        if (!d.jellyfinKey().isEmpty()) m_jellyfinKey = d.jellyfinKey();
+        if (d.keyChanged()) {
+            if (d.jellyfinKey().isEmpty()) {
+                secrets::remove();
+                log(QStringLiteral("The Jellyfin API key was removed."));
+            } else if (secrets::save(d.jellyfinKey())) {
+                log(QStringLiteral("The Jellyfin API key is kept in %1.").arg(secrets::where()));
+            } else {
+                log(QStringLiteral("Couldn't keep the Jellyfin API key in %1.").arg(secrets::where()));
+            }
+        }
         saveSettingsSoon();
+    }
+    if (m_tools) {
+        if (auto* yt = qobject_cast<core::YtDlpEngine*>(m_engine)) yt->setTools(m_tools->paths());
     }
 }
 
@@ -1968,6 +2239,10 @@ void MainWindow::resetView()
         m_opacityValue->setText(QStringLiteral("%1 %").arg(m_s.windowOpacity));
     }
     if (m_topAct->isChecked()) m_topAct->setChecked(false);
+    if (m_lockAct->isChecked()) m_lockAct->setChecked(false);
+    m_mover->applyOrder(QStringLiteral("left"), {});
+    m_mover->applyOrder(QStringLiteral("right"), {});
+    updateStretch();
     for (QAction* a : m_dataUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.dataUnit);
     for (QAction* a : m_speedUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.speedUnit);
     for (QAction* a : std::as_const(m_showKinds)) {
@@ -1994,15 +2269,45 @@ void MainWindow::saveSettingsSoon() { m_saveTimer.start(); }
 
 void MainWindow::saveChannelsSoon()
 {
-    // The preview's made-up channels are never saved. The real engine saves channels.json here.
-    if (m_engine->isSample()) return;
+    if (m_engine->isSample()) return;   // the made-up channels are never saved
+    m_channelsSaveTimer.start();
 }
 
 void MainWindow::log(const QString& text, bool detailed)
 {
+    if (m_headless) {   // every line, detailed or not, with the date: the log of an unattended run
+        QFile f(QDir(appdata::folder()).filePath(QStringLiteral("update-all.log")));
+        if (f.open(QIODevice::Append | QIODevice::Text))
+            f.write((QDateTime::currentDateTime().toString(Qt::ISODate) + QStringLiteral("  ") + text + QLatin1Char('\n')).toUtf8());
+        fprintf(stdout, "%s\n", text.toLocal8Bit().constData());
+        fflush(stdout);
+    }
     if (detailed && !m_s.detailedLog) return;
     const QString time = QLocale::system().toString(QTime::currentTime(), QLocale::ShortFormat);
     m_log->appendPlainText(time + QStringLiteral("  ") + text);
+}
+
+void MainWindow::runUnattended()
+{
+    m_headless = true;
+    log(QStringLiteral("Unattended update: checking %1.").arg(core::fmt::countOf(m_channels.size(), QStringLiteral("channel"), QStringLiteral("channels"))));
+    if (m_channels.isEmpty()) {
+        finishUnattended(0);
+        return;
+    }
+    QList<int> all;
+    for (int i = 0; i < m_channels.size(); ++i) all << i;
+    m_startAfterCheck = true;
+    checkChannels(all);
+}
+
+void MainWindow::finishUnattended(int code)
+{
+    if (!m_headless) return;
+    m_channelsSaveTimer.stop();
+    if (!m_engine->isSample()) core::saveChannels(QDir(appdata::folder()).filePath(QStringLiteral("channels.json")), channels());
+    log(QStringLiteral("Unattended update finished (exit code %1).").arg(code));
+    emit unattendedDone(code);
 }
 
 void MainWindow::about()

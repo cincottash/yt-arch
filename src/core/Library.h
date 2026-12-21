@@ -53,6 +53,9 @@ struct Channel {
     QString name;
     QString handle;                       // @name, if the channel has one
     QString url;
+    QString description;
+    QString avatarUrl;                    // the channel's picture: the series' poster in Jellyfin
+    QString bannerUrl;                    // the channel's banner: the series' background
     ChannelOptions options;
     QList<Video> videos;                  // newest first
     QDateTime lastChecked;
@@ -62,9 +65,43 @@ struct Channel {
     int toDownload() const;               // chosen and not downloaded yet
     qint64 bytesToDownload() const;
     Video* find(const QString& videoId);
+    QString folder() const;               // the channel's own folder inside its library folder
     QJsonObject toJson() const;
     static Channel fromJson(const QJsonObject& o, const ChannelOptions& defaults);
 };
+
+// What a check found, merged into the channel's list: new uploads are added (ticked if their kind is one the
+// channel downloads by itself), known ones keep what the app knows about them, ones gone from YouTube stay.
+struct MergeResult {
+    int added = 0;
+    int chosen = 0;
+};
+MergeResult mergeUploads(Channel& c, const QList<Video>& uploads, bool markNew);
+
+// Videos already in the channel's folder (a file whose name holds "[id]") count as downloaded. Returns how many
+// changed. Reads the folder only.
+int findExisting(Channel& c);
+
+// The outcome of one download.
+struct Outcome {
+    enum Code { Ok, Failed, Unavailable };
+    Code code = Failed;
+    QString error;                        // why it failed or isn't available
+    QString file;                         // the video file
+    QString title;                        // what YouTube says now (empty: unknown)
+    QDate uploaded;
+    int seconds = 0;
+    qint64 bytes = 0;
+};
+void applyOutcome(Channel& c, const QString& videoId, const Outcome& o);
+
+// After a download: with "keep only the newest N", the downloaded videos past the newest N are deleted (the
+// video file and the files beside it that share its name). Returns the titles deleted.
+QStringList keepNewest(Channel& c);
+
+// The channel list, saved as channels.json in the app data folder (written in one go: never half a file).
+QList<Channel> loadChannels(const QString& path, const ChannelOptions& defaults);
+bool saveChannels(const QString& path, const QList<Channel>& channels);
 
 // A rough size for a video of this length at this quality (video and sound), until the real size is known.
 qint64 estimateBytes(int seconds, const QString& quality);

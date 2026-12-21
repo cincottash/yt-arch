@@ -31,7 +31,10 @@ class QSlider;
 class QSpinBox;
 class QToolButton;
 class QVBoxLayout;
+class CardMover;
+class Net;
 class ThumbPreview;
+class Tools;
 class VideoFilter;
 class VideoModel;
 class VideoTable;
@@ -39,7 +42,9 @@ class VideoTable;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    MainWindow(Settings& s, core::Engine* engine, QWidget* parent = nullptr);
+    // tools: the download tools (nullptr with the sample engine, which needs none).
+    MainWindow(Settings& s, core::Engine* engine, Tools* tools, QWidget* parent = nullptr);
+    QList<core::Channel> channels() const;
     ~MainWindow() override;
 
     void log(const QString& text, bool detailed = false);
@@ -47,6 +52,12 @@ public:
     void selectChannel(int index);
     void startDownload();
     void hoverRowForShots(int row) { showPreview(row); }
+    // --update-all: check every channel and download what's chosen, with no window and no dialogs. The Activity
+    // lines also go to update-all.log in the app data folder. unattendedDone() at the end.
+    void runUnattended();
+
+signals:
+    void unattendedDone(int exitCode);
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -57,6 +68,7 @@ private:
         QFrame* frame = nullptr;
         QWidget* body = nullptr;
         QToolButton* toggle = nullptr;
+        QWidget* head = nullptr;
     };
 
     // Building the window
@@ -90,7 +102,10 @@ private:
     void onLookedUp(const QString& url, const core::Channel& c);
     void onLookUpFailed(const QString& url, const QString& reason);
     void checkChannels(const QList<int>& indexes);
-    void onChecked(const QString& channelId, const QList<core::Video>& uploads);
+    void onChecked(const QString& channelId, const core::Channel& fresh);
+    void withTools(std::function<void()> then);   // fetches missing download tools first (real engine)
+    void applyEngineOptions();
+    void writeChannelArt(const core::Channel& c);
     void onCheckFailed(const QString& channelId, const QString& reason);
     void removeChannel(int index);
     void moveChannel(int index, int by);
@@ -104,16 +119,19 @@ private:
     void setChosen(const QList<int>& rows, bool on);
     void videoMenu(const QPoint& pos);
     void showPreview(int proxyRow);
+    void fitTitleColumn();
+    void setupCardMover();
     void updateSummary();
     void updateEmptyText();
     void updateShowButton();
 
     // Downloads
+    void beginDownload();
     void pauseDownload();
     void stopDownload();
     void retryFailed();
     void onJobStarted(const core::Job& job);
-    void onJobFinished(const core::Job& job, bool ok, const QString& error);
+    void onJobFinished(const core::Job& job, const core::Outcome& outcome);
     void onAllDone(bool stopped);
     void updateButtons();
     void updateProgress();
@@ -128,6 +146,14 @@ private:
 
     Settings& m_s;
     core::Engine* m_engine;
+    Tools* m_tools = nullptr;
+    Net* m_net = nullptr;
+    QList<std::function<void()>> m_afterTools;   // waiting for the download tools
+    bool m_startAfterCheck = false;              // the timed check downloads what it finds
+    bool m_preparing = false;                    // Start clicked; the tools are being fetched or updated
+    bool m_headless = false;                     // --update-all
+    void finishUnattended(int code);
+    QTimer m_channelsSaveTimer;
     core::DownloadQueue* m_queue;
     QList<std::shared_ptr<core::Channel>> m_channels;
     QSet<QString> m_checking;              // channel ids being checked
@@ -206,11 +232,14 @@ private:
     QLabel* m_opacityValue = nullptr;
 
     QHash<QString, Card> m_cards;
+    CardMover* m_mover = nullptr;
+    QWidget* m_rightWidget = nullptr;
+    QAction* m_lockAct = nullptr;
+    bool m_fittingColumns = false;
     QTimer m_saveTimer;
     QTimer m_uiTimer;                      // the Progress card, while a download runs
     QTimer m_autoCheckTimer;
     QTimer m_themePreviewTimer;
     QString m_themePreviewing;
     QHash<int, bool> m_effectsDefault;
-    QString m_jellyfinKey;                 // in memory only until the credential store is wired up
 };
