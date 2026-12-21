@@ -3,6 +3,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHttpMultiPart>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
@@ -27,7 +29,10 @@ void QbtClient::setServer(const QString& url, const QString& user, const QString
 static QNetworkRequest request(const QUrl& base, const QString& path)
 {
     QUrl url = base;
-    url.setPath(base.path() + path);
+    // "...?id=12": the part after ? is the query (in the path it was sent as %3F, and qBittorrent didn't know it).
+    const qsizetype q = path.indexOf(QLatin1Char('?'));
+    url.setPath(base.path() + (q < 0 ? path : path.left(q)));
+    if (q >= 0) url.setQuery(path.mid(q + 1));
     QNetworkRequest r(url);
     r.setTransferTimeout(15000);
     // qBittorrent checks these against its own address (CSRF protection).
@@ -180,4 +185,46 @@ void QbtClient::defaultSavePath(std::function<void(QString)> done)
 {
     auto again = [this] { return get(QStringLiteral("/api/v2/app/defaultSavePath")); };
     finish(again(), [done](bool ok, const QString&, const QByteArray& body) { done(ok ? QString::fromUtf8(body).trimmed() : QString()); }, false, again);
+}
+
+void QbtClient::searchPlugins(std::function<void(bool, QList<core::search::Plugin>, QString)> done)
+{
+    auto again = [this] { return get(QStringLiteral("/api/v2/search/plugins")); };
+    finish(again(), [done](bool ok, const QString& error, const QByteArray& body) {
+        done(ok, ok ? core::search::parseQbtPlugins(body) : QList<core::search::Plugin>(), error);
+    }, false, again);
+}
+
+void QbtClient::searchStart(const QString& pattern, const QString& category, const QString& plugins, std::function<void(bool, int, QString)> done)
+{
+    const QList<QPair<QString, QString>> form = {{QStringLiteral("pattern"), pattern}, {QStringLiteral("category"), category},
+                                                 {QStringLiteral("plugins"), plugins}};
+    auto again = [this, form] { return post(QStringLiteral("/api/v2/search/start"), form); };
+    finish(again(), [done](bool ok, const QString& error, const QByteArray& body) {
+        if (!ok) {
+            // 409: qBittorrent runs as many searches as it allows already.
+            done(false, -1, error.contains(QLatin1String("409")) ? QStringLiteral("qBittorrent is running too many searches: stop one first.") : error);
+            return;
+        }
+        const int id = QJsonDocument::fromJson(body).object().value(QLatin1String("id")).toInt(-1);
+        done(id >= 0, id, id >= 0 ? QString() : QStringLiteral("qBittorrent didn't start the search (is Python installed for its search?)."));
+    }, false, again);
+}
+
+void QbtClient::searchResults(int id, int offset, std::function<void(bool, QList<core::search::Result>, bool, int, QString)> done)
+{
+    auto again = [this, id, offset] {
+        return get(QStringLiteral("/api/v2/search/results?id=%1&limit=500&offset=%2").arg(id).arg(offset));
+    };
+    finish(again(), [done](bool ok, const QString& error, const QByteArray& body) {
+        bool running = false;
+        int total = 0;
+        const QList<core::search::Result> r = ok ? core::search::parseQbtResults(body, &running, &total) : QList<core::search::Result>();
+        done(ok, r, running, total, error);
+    }, false, again);
+}
+
+void QbtClient::searchStop(int id)
+{
+    finish(post(QStringLiteral("/api/v2/search/stop"), {{QStringLiteral("id"), QString::number(id)}}), [](bool, const QString&, const QByteArray&) {}, true, {});
 }

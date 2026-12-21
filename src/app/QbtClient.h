@@ -3,6 +3,7 @@
 #pragma once
 
 #include "TorrentEngine.h"
+#include "core/TorrentSearch.h"
 
 #include <QUrl>
 
@@ -27,6 +28,13 @@ public:
     void addUrls(const QStringList& urls, const QString& savePath, std::function<void(bool, QString)> done) override;
     void addFile(const QString& torrentFile, const QString& savePath, std::function<void(bool, QString)> done) override;
     void defaultSavePath(std::function<void(QString)> done) override;
+
+    // qBittorrent's own search (its search plugins, Tools > Search in qBittorrent).
+    void searchPlugins(std::function<void(bool ok, QList<core::search::Plugin> plugins, QString error)> done);
+    void searchStart(const QString& pattern, const QString& category, const QString& plugins,
+                     std::function<void(bool ok, int id, QString error)> done);
+    void searchResults(int id, int offset, std::function<void(bool ok, QList<core::search::Result> results, bool running, int total, QString error)> done);
+    void searchStop(int id);
 
 private:
     QNetworkReply* get(const QString& path);

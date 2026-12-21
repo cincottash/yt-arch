@@ -6,6 +6,7 @@
 #include "Page.h"
 #include "Settings.h"
 #include "core/Services.h"
+#include "core/TorrentSearch.h"
 
 #include <QAbstractTableModel>
 #include <QSortFilterProxyModel>
@@ -25,7 +26,9 @@ class BuiltinTorrents;
 class ListTable;
 class Cards;
 class QbtClient;
+class QVBoxLayout;
 class TorrentEngine;
+class TorrentSearcher;
 
 class TorrentModel : public QAbstractTableModel {
     Q_OBJECT
@@ -42,6 +45,26 @@ public:
 
 private:
     QList<core::QbtTorrent> m_list;
+};
+
+// The Search card's results (qBittorrent's search plugins).
+class SearchModel : public QAbstractTableModel {
+    Q_OBJECT
+public:
+    enum Column { Name, Size, Seeds, Leech, Site, Published, ColumnCount };
+    enum Role { SortRole = Qt::UserRole + 1 };
+    using QAbstractTableModel::QAbstractTableModel;
+    void clear();
+    void add(const QList<core::search::Result>& r);
+    const core::search::Result* at(int row) const { return row >= 0 && row < m_list.size() ? &m_list.at(row) : nullptr; }
+    int sites() const;
+    int rowCount(const QModelIndex& parent = {}) const override;
+    int columnCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex& index, int role) const override;
+    QVariant headerData(int section, Qt::Orientation o, int role) const override;
+
+private:
+    QList<core::search::Result> m_list;
 };
 
 class TorrentsPage : public Page {
@@ -78,10 +101,18 @@ public:
     void setBuiltinStateFolder(const QString& folder) { m_stateFolder = folder; }   // tests
     void setLoopbackOnly(bool on) { m_loopbackOnly = on; }                         // tests: no real network
     void refresh();
+    // The Search card: qBittorrent's search plugins (through qBittorrent when it's the engine and connected, else run
+    // here with Python), and a result added to the engine in use.
+    void search(const QString& query);
+    void stopSearch();
+    void addSearchResult(int row);
+    SearchModel* searchModel() const { return m_searchModel; }
+    TorrentSearcher* searcher() const { return m_searcher; }
 
 signals:
     void openInStaging(const QString& folder);
     void refreshed();                       // the list arrived (tests)
+    void searchFinished(int total);         // tests
 
 protected:
     void showEvent(QShowEvent* e) override;
@@ -150,4 +181,18 @@ private:
     QTimer m_poll;
     QTimer m_saveTimer;
     QColor m_accent, m_track;
+
+    // Search
+    TorrentSearcher* m_searcher = nullptr;
+    SearchModel* m_searchModel = nullptr;
+    QSortFilterProxyModel* m_searchSort = nullptr;
+    QLineEdit* m_query = nullptr;
+    QComboBox* m_category = nullptr;
+    QComboBox* m_plugin = nullptr;
+    QPushButton* m_searchBtn = nullptr;
+    ListTable* m_results = nullptr;
+    QLabel* m_searchNote = nullptr;
+    bool m_pluginsAsked = false;            // the plugin list was asked for (first shown)
+    void buildSearch(QVBoxLayout* body);
+    void fillPlugins();
 };

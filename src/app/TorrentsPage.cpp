@@ -10,9 +10,17 @@
 #include "StagingPage.h"
 #include "ListTable.h"
 #include "Themes.h"
+#include "TorrentSearcher.h"
 #include "core/Format.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QKeyEvent>
+#include <QPointer>
+#include <QSet>
+#include <QUrl>
 #include <QComboBox>
 #include <QDir>
 #include <QFormLayout>
@@ -43,6 +51,7 @@ namespace {
 const QString kEngine = QStringLiteral("ENGINE");
 const QString kAdd = QStringLiteral("ADD TORRENT");
 const QString kList = QStringLiteral("TORRENTS");
+const QString kSearch = QStringLiteral("SEARCH");
 const QString kActivity = QStringLiteral("ACTIVITY");
 const QString kSecret = QStringLiteral("qbittorrent");
 
@@ -238,8 +247,8 @@ TorrentsPage::TorrentsPage(Settings& s, QWidget* parent) : Page(parent), m_s(s)
     v->addWidget(buildBottom());
     buildMenu();
     m_cards->setup(qobject_cast<QVBoxLayout*>(m_leftScroll->widget()->layout()), m_leftScroll->widget(), m_leftScroll, {kEngine, kAdd},
-                   &m_s.torrentsLeftCards, qobject_cast<QVBoxLayout*>(right->layout()), right, {kList, kActivity},
-                   &m_s.torrentsRightCards, {kList, kActivity});
+                   &m_s.torrentsLeftCards, qobject_cast<QVBoxLayout*>(right->layout()), right, {kList, kSearch, kActivity},
+                   &m_s.torrentsRightCards, {kList, kSearch, kActivity});
     applyLook();
     setEngine(m_s.torrentEngine);
 }
@@ -490,6 +499,9 @@ QWidget* TorrentsPage::buildRight()
         menus::setAvailable(m_removeAct, true, QString());
     });
 
+    lay->addWidget(m_cards->make(kSearch, &b), 3);
+    buildSearch(b);
+
     lay->addWidget(m_cards->make(kActivity, &b), 1);
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
@@ -498,6 +510,213 @@ QWidget* TorrentsPage::buildRight()
     b->addWidget(m_log, 1);
     lay->addStretch(0);
     return col;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Search (qBittorrent's search plugins)
+
+void SearchModel::clear()
+{
+    beginResetModel();
+    m_list.clear();
+    endResetModel();
+}
+
+void SearchModel::add(const QList<core::search::Result>& r)
+{
+    if (r.isEmpty()) return;
+    beginInsertRows({}, int(m_list.size()), int(m_list.size() + r.size() - 1));
+    m_list += r;
+    endInsertRows();
+}
+
+int SearchModel::sites() const
+{
+    QSet<QString> s;
+    for (const core::search::Result& r : m_list) s << r.site;
+    return int(s.size());
+}
+
+int SearchModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : int(m_list.size()); }
+int SearchModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : ColumnCount; }
+
+QVariant SearchModel::data(const QModelIndex& index, int role) const
+{
+    const core::search::Result* r = at(index.row());
+    if (!r) return {};
+    if (role == Qt::DisplayRole) {
+        switch (index.column()) {
+        case Name: return r->name;
+        case Size: return r->bytes >= 0 ? core::fmt::size(r->bytes) : QString();
+        case Seeds: return r->seeds >= 0 ? QLocale::system().toString(r->seeds) : QString();
+        case Leech: return r->leech >= 0 ? QLocale::system().toString(r->leech) : QString();
+        case Site: return core::search::siteName(r->site);
+        case Published: return r->published.isValid() ? QLocale::system().toString(r->published.date(), QLocale::ShortFormat) : QString();
+        }
+    }
+    if (role == Qt::ToolTipRole && index.column() == Name) return r->name;
+    if (role == Qt::TextAlignmentRole)
+        return int((index.column() == Size || index.column() == Seeds || index.column() == Leech ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+    if (role == SortRole) {
+        switch (index.column()) {
+        case Name: return r->name.toLower();
+        case Size: return r->bytes;
+        case Seeds: return r->seeds;
+        case Leech: return r->leech;
+        case Site: return core::search::siteName(r->site);
+        case Published: return r->published;
+        }
+    }
+    return {};
+}
+
+QVariant SearchModel::headerData(int section, Qt::Orientation o, int role) const
+{
+    if (o != Qt::Horizontal) return {};
+    if (role == Qt::DisplayRole) {
+        switch (section) {
+        case Name: return QStringLiteral("Name");
+        case Size: return QStringLiteral("Size");
+        case Seeds: return QStringLiteral("Seeds");
+        case Leech: return QStringLiteral("Leechers");
+        case Site: return QStringLiteral("Site");
+        case Published: return QStringLiteral("Published");
+        }
+    }
+    if (role == Qt::TextAlignmentRole)
+        return int((section == Size || section == Seeds || section == Leech ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+    // The first click: the most seeded, largest and newest first; names and sites A to Z.
+    if (role == Qt::InitialSortOrderRole) return int(section == Name || section == Site ? Qt::AscendingOrder : Qt::DescendingOrder);
+    return {};
+}
+
+void TorrentsPage::buildSearch(QVBoxLayout* b)
+{
+    m_searcher = new TorrentSearcher(this);
+    auto* bar = new QHBoxLayout;
+    m_query = new QLineEdit;
+    m_query->setPlaceholderText(QStringLiteral("Search Torrent Sites"));
+    m_query->setClearButtonEnabled(true);
+    m_query->setToolTip(QStringLiteral("Searches with qBittorrent's search plugins (through qBittorrent when it's connected, "
+                                       "otherwise here with Python). Enter starts it."));
+    m_category = new QComboBox;
+    for (const QString& c : core::search::categories()) m_category->addItem(core::search::categoryName(c), c);
+    m_plugin = new QComboBox;
+    m_plugin->addItem(QStringLiteral("All Plugins"), QStringLiteral("all"));
+    m_plugin->setToolTip(QStringLiteral("The search plugins: add or update them in qBittorrent (Search tab, Search plugins…)."));
+    m_searchBtn = new QPushButton(QStringLiteral("Search"));
+    bar->addWidget(m_query, 1);
+    bar->addWidget(m_category);
+    bar->addWidget(m_plugin);
+    bar->addWidget(m_searchBtn);
+    b->addLayout(bar);
+    m_searchModel = new SearchModel(this);
+    m_searchSort = new QSortFilterProxyModel(this);
+    m_searchSort->setSourceModel(m_searchModel);
+    m_searchSort->setSortRole(SearchModel::SortRole);
+    m_results = new ListTable;
+    m_results->setModel(m_searchSort);
+    m_results->setTextElideMode(Qt::ElideMiddle);
+    m_results->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_results->setMinimumHeight(140);
+    m_results->setColumns({QStringLiteral("torrent_search"), {0, 85, 70, 80, 140, 100}, SearchModel::Name, 220, 50, SearchModel::Seeds,
+                           Qt::DescendingOrder},
+                          &m_s.torrentSearchTableState, &m_s.tablesKeepWidths);
+    connect(m_results, &ListTable::columnsChanged, this, &TorrentsPage::saveSettingsSoon);
+    b->addWidget(m_results, 1);
+    m_searchNote = new QLabel(QStringLiteral("Double-click a result (or Enter) to download it with the engine in use."));
+    m_searchNote->setObjectName(QStringLiteral("muted"));
+    m_searchNote->setWordWrap(true);
+    b->addWidget(m_searchNote);
+
+    connect(m_query, &QLineEdit::returnPressed, this, [this] { search(m_query->text()); });
+    connect(m_searchBtn, &QPushButton::clicked, this, [this] {
+        if (m_searcher->running()) stopSearch();
+        else search(m_query->text());
+    });
+    connect(m_searcher, &TorrentSearcher::found, this, [this](const QList<core::search::Result>& r) {
+        m_searchModel->add(r);
+        m_searchNote->setText(QStringLiteral("%1 so far, from %2…").arg(core::fmt::countOf(m_searchModel->rowCount(), QStringLiteral("result"), QStringLiteral("results")),
+                                                                      core::fmt::countOf(m_searchModel->sites(), QStringLiteral("site"), QStringLiteral("sites"))));
+    });
+    connect(m_searcher, &TorrentSearcher::finished, this, [this](int total, const QString& problem) {
+        m_searchBtn->setText(QStringLiteral("Search"));
+        if (!problem.isEmpty()) {
+            m_searchNote->setText(problem);
+            log(QStringLiteral("Search: %1").arg(problem));
+        } else {
+            m_searchNote->setText(total == 0 ? QStringLiteral("Nothing found.")
+                                             : QStringLiteral("%1 from %2. Double-click one (or Enter) to download it.")
+                                                   .arg(core::fmt::countOf(total, QStringLiteral("result"), QStringLiteral("results")),
+                                                        core::fmt::countOf(m_searchModel->sites(), QStringLiteral("site"), QStringLiteral("sites"))));
+        }
+        m_results->resortNow();
+        emit searchFinished(total);
+    });
+    connect(m_results, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex& i) { addSearchResult(m_searchSort->mapToSource(i).row()); });
+    m_results->installEventFilter(this);
+    connect(m_results, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const QModelIndex at = m_results->indexAt(pos);
+        if (!at.isValid()) return;
+        const int row = m_searchSort->mapToSource(at).row();
+        const core::search::Result* r = m_searchModel->at(row);
+        if (!r) return;
+        QMenu m(this);
+        m.setToolTipsVisible(true);
+        menus::setAvailable(m.addAction(QStringLiteral("Download"), this, [this, row] { addSearchResult(row); }), m_connected,
+                            m_engine == m_lt ? QStringLiteral("Start the engine first.") : QStringLiteral("Connect to qBittorrent first."));
+        const QString link = r->link, page = r->page;
+        m.addAction(QStringLiteral("Copy Link"), this, [link] { QApplication::clipboard()->setText(link); });
+        menus::setAvailable(m.addAction(QStringLiteral("Open Its Page"), this, [page] { QDesktopServices::openUrl(QUrl(page)); }), !page.isEmpty(),
+                            QStringLiteral("The site gave no page for it."));
+        m.exec(m_results->viewport()->mapToGlobal(pos));
+    });
+}
+
+void TorrentsPage::fillPlugins()
+{
+    m_pluginsAsked = true;
+    m_searcher->setQbt(m_engine == m_qbt && m_connected ? m_qbt : nullptr);
+    QPointer<TorrentsPage> self(this);
+    m_searcher->plugins([self](const QList<core::search::Plugin>& list, const QString& error) {
+        if (!self) return;
+        const QString keep = self->m_plugin->currentData().toString();
+        self->m_plugin->clear();
+        self->m_plugin->addItem(QStringLiteral("All Plugins"), QStringLiteral("all"));
+        for (const core::search::Plugin& p : list)
+            if (p.enabled) self->m_plugin->addItem(p.fullName, p.name);
+        self->m_plugin->setCurrentIndex(qMax(0, self->m_plugin->findData(keep)));
+        if (!error.isEmpty()) self->m_searchNote->setText(error);
+    });
+}
+
+void TorrentsPage::search(const QString& query)
+{
+    if (query.trimmed().isEmpty()) return;
+    m_searcher->setQbt(m_engine == m_qbt && m_connected ? m_qbt : nullptr);
+    m_searchModel->clear();
+    m_searchBtn->setText(QStringLiteral("Stop"));
+    m_searchNote->setText(m_searcher->viaQbt() ? QStringLiteral("Searching with qBittorrent…") : QStringLiteral("Searching…"));
+    log(QStringLiteral("Searching for \"%1\" (%2, %3)…").arg(query.trimmed(), m_category->currentText(), m_plugin->currentText()));
+    m_searcher->start(query, m_category->currentData().toString(), m_plugin->currentData().toString());
+}
+
+void TorrentsPage::stopSearch() { m_searcher->stop(); }
+
+void TorrentsPage::addSearchResult(int row)
+{
+    const core::search::Result* r = m_searchModel->at(row);
+    if (!r) return;
+    if (!m_connected) {
+        log(m_engine == m_lt ? QStringLiteral("Start the built-in engine first (Engine card), then double-click the result again.")
+                             : QStringLiteral("Connect to qBittorrent first (Engine card), then double-click the result again."));
+        return;
+    }
+    const QString name = r->name;
+    m_engine->addUrls({r->link}, m_saveTo->currentData().toString(), [this, name](bool ok, const QString& error) {
+        log(ok ? QStringLiteral("Added \"%1\".").arg(name) : QStringLiteral("Couldn't add \"%1\": %2").arg(name, error));
+        refresh();
+    });
 }
 
 QWidget* TorrentsPage::buildBottom()
@@ -585,6 +804,7 @@ void TorrentsPage::setEngine(const QString& key)
     m_engineCombo->setCurrentIndex(m_engineCombo->findData(engineKey()));
     m_qbtBox->setVisible(m_engine == m_qbt);
     m_ltBox->setVisible(m_engine == m_lt);
+    if (m_pluginsAsked && m_searcher->viaQbt() != (m_engine == m_qbt && m_connected)) fillPlugins();
     if (!m_connected && !m_connecting) m_status->setText(m_engine == m_lt ? QStringLiteral("Stopped.") : QStringLiteral("Not connected."));
     updateButtons();
 }
@@ -664,6 +884,7 @@ void TorrentsPage::connectEngine()
         refresh();
         if (isVisible()) m_poll.start();
         updateButtons();
+        if (m_pluginsAsked) fillPlugins();   // qBittorrent's own plugins now (its search runs the searches)
     });
 }
 
@@ -680,6 +901,7 @@ void TorrentsPage::disconnectEngine()
     m_status->setText(m_engine == m_lt ? QStringLiteral("Stopped.") : QStringLiteral("Not connected."));
     if (wasBuiltin) log(QStringLiteral("The built-in engine stopped; its torrents carry on when it starts again."));
     updateButtons();
+    if (m_pluginsAsked) fillPlugins();   // the plugins run here again
     emit badgeChanged();
 }
 
@@ -881,11 +1103,20 @@ void TorrentsPage::showEvent(QShowEvent* e)
         refresh();
         m_poll.start();
     }
+    if (!m_pluginsAsked) fillPlugins();   // the first time the page is seen (Python isn't started at the app's start)
 }
 
 bool TorrentsPage::eventFilter(QObject* watched, QEvent* e)
 {
     if (m_table && watched == m_table->viewport() && e->type() == QEvent::Resize) m_emptyText->setGeometry(m_table->viewport()->rect());
+    // Enter on a search result: download it.
+    if (watched == m_results && e->type() == QEvent::KeyPress) {
+        const int key = static_cast<QKeyEvent*>(e)->key();
+        if ((key == Qt::Key_Return || key == Qt::Key_Enter) && m_results->currentIndex().isValid()) {
+            addSearchResult(m_searchSort->mapToSource(m_results->currentIndex()).row());
+            return true;
+        }
+    }
     return Page::eventFilter(watched, e);
 }
 

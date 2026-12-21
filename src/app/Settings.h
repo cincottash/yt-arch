@@ -102,6 +102,7 @@ struct Settings {
     bool torrentVpnOnly = false;         // the built-in engine only through the VPN (nothing sent while it's off)
     QString torrentSaveTo;               // the Save To folder last chosen; empty: the engine's default folder
     QByteArray torrentsTableState;
+    QByteArray torrentSearchTableState;  // the Search card's results
     QStringList torrentsLeftCards, torrentsRightCards;
 
     // Network (secrets in the credential store)

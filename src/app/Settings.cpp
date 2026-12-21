@@ -55,6 +55,7 @@ void fields(Settings& s, F&& f)
     f("qbt_url", s.qbtUrl);
     f("qbt_user", s.qbtUser);
     f("torrents_table_state", s.torrentsTableState);
+    f("torrent_search_table_state", s.torrentSearchTableState);
     f("torrents_left_cards", s.torrentsLeftCards);
     f("torrents_right_cards", s.torrentsRightCards);
     f("duck_domains", s.duckDomains);
@@ -193,6 +194,7 @@ void Settings::resetView()
     transferLeftCards = transferRightCards = serverLeftCards = serverRightCards = QStringList();
     torrentsLeftCards = torrentsRightCards = networkLeftCards = networkRightCards = QStringList();
     torrentsTableState.clear();
+    torrentSearchTableState.clear();
     lockCards = d.lockCards;
     lockedCards = d.lockedCards;
     panelWidths = d.panelWidths;
