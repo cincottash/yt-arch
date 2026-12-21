@@ -361,10 +361,25 @@ void PlacesList::dragEnterEvent(QDragEnterEvent* e)
     else e->ignore();
 }
 
+static QStringList draggedFolders(const QMimeData* d)
+{
+    QStringList out;
+    if (!d->hasFormat(RemoteMime::internalFormat())) return out;
+    for (const QString& line : QString::fromUtf8(d->data(RemoteMime::internalFormat())).split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+        if (line.startsWith(QLatin1String("D\t"))) out << line.mid(2);
+    return out;
+}
+
 void PlacesList::dragMoveEvent(QDragMoveEvent* e)
 {
     QListWidgetItem* it = itemAt(e->position().toPoint());
     const QString place = it ? it->data(Qt::UserRole).toString() : QString();
+    if (place.isEmpty() && onPin && !draggedFolders(e->mimeData()).isEmpty()) {   // the free space or a heading: pin them
+        clearSelection();
+        e->setDropAction(Qt::CopyAction);   // the drag offers Move and Copy only; pinning changes nothing either way
+        e->accept();
+        return;
+    }
     if (!onDrop || !droppable(e->mimeData()) || place.isEmpty() || place == QLatin1String("media:none")) {
         e->ignore();
         return;
@@ -379,6 +394,15 @@ void PlacesList::dropEvent(QDropEvent* e)
 {
     QListWidgetItem* it = itemAt(e->position().toPoint());
     const QString place = it ? it->data(Qt::UserRole).toString() : QString();
+    if (place.isEmpty() && onPin) {
+        const QStringList folders = draggedFolders(e->mimeData());
+        if (!folders.isEmpty()) {
+            e->setDropAction(Qt::CopyAction);
+            e->accept();
+            onPin(folders);
+            return;
+        }
+    }
     if (!onDrop || place.isEmpty()) {
         e->ignore();
         return;
@@ -605,6 +629,10 @@ QWidget* ServerPage::buildRight()
         if (place == QLatin1String("home:")) folder = m_home;
         else if (place == QLatin1String("media:")) folder = currentProfile() ? currentProfile()->mediaFolder : QString();
         if (!folder.isEmpty()) dropOnFolder(d, a, folder);
+    };
+    m_places->onPin = [this](const QStringList& folders) {
+        for (const QString& f : folders) pinFolder(f, true);
+        log(QStringLiteral("Pinned to Places: %1.").arg(folders.join(QStringLiteral(", "))));
     };
     connect(m_places, &QListWidget::itemClicked, this, &ServerPage::openPlace);
     connect(m_places, &QWidget::customContextMenuRequested, this, &ServerPage::placesMenu);

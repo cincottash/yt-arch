@@ -123,6 +123,8 @@ class PlacesList : public QListWidget {
 public:
     using QListWidget::QListWidget;
     std::function<void(const QMimeData*, Qt::DropAction, const QString& place)> onDrop;
+    // Folders dropped on the free space or a heading: pinned (as in Dolphin's Places).
+    std::function<void(const QStringList& folders)> onPin;
 
 protected:
     void dragEnterEvent(QDragEnterEvent* e) override;
