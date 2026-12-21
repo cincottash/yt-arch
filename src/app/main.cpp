@@ -104,10 +104,12 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     }
     if (cli.isSet(QStringLiteral("fold"))) s.foldedCards = cli.value(QStringLiteral("fold")).split(QLatin1Char(','));
     s.defaults.folder = QStringLiteral("D:/Media/YouTube");   // a tidy example path for pictures
-    const QString staging = QDir(tmp.path()).filePath(QStringLiteral("Downloads"));
+    // The sample Downloads and Ready folders: in the temporary folder, or under --sample-root (a tidy path for pictures).
+    const QString sampleRoot = cli.isSet(QStringLiteral("sample-root")) ? cli.value(QStringLiteral("sample-root")) : tmp.path();
+    const QString staging = QDir(sampleRoot).filePath(QStringLiteral("Downloads"));
     makeSampleStaging(staging);
     s.stagingFolder = staging;
-    s.readyFolder = QDir(tmp.path()).filePath(QStringLiteral("Ready for Jellyfin"));
+    s.readyFolder = QDir(sampleRoot).filePath(QStringLiteral("Ready for Jellyfin"));
     s.page = cli.isSet(QStringLiteral("page")) ? cli.value(QStringLiteral("page")) : QStringLiteral("youtube");
     if (cli.isSet(QStringLiteral("torrent-engine"))) s.torrentEngine = cli.value(QStringLiteral("torrent-engine"));   // shown only, never started
     // Cards and panels: locked ones, Lock Cards, each column's cards (of the page shown), dragged widths.
@@ -195,6 +197,7 @@ int main(int argc, char* argv[])
     cli.addOption({QStringLiteral("size"), QStringLiteral("With --screenshot: the window's size, such as 1500x880."), QStringLiteral("WxH")});
     cli.addOption({QStringLiteral("page"), QStringLiteral("With --screenshot: the page shown (youtube, staging)."), QStringLiteral("key")});
     cli.addOption({QStringLiteral("torrent-engine"), QStringLiteral("With --screenshot: the Torrents page's engine (qbittorrent, builtin)."), QStringLiteral("key")});
+    cli.addOption({QStringLiteral("sample-root"), QStringLiteral("With --screenshot: where the sample Downloads and Ready folders are made."), QStringLiteral("folder")});
     cli.addOption({QStringLiteral("channel"), QStringLiteral("With --screenshot: the channel to show (0 is the first)."), QStringLiteral("n")});
     cli.addOption({QStringLiteral("hover"), QStringLiteral("With --screenshot: show the thumbnail of this row."), QStringLiteral("row")});
     cli.addOption({QStringLiteral("fold"), QStringLiteral("With --screenshot: cards to fold, as page/TITLE."), QStringLiteral("titles")});
