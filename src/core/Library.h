@@ -43,6 +43,7 @@ struct ChannelOptions {
     QString subtitles = QStringLiteral("en");      // none, en, all, or a language code
     QString sponsors = QStringLiteral("keep");     // keep, chapters, cut
     int keepNewest = 0;                   // 0: keep every video; N: only the newest N stay in the library
+    QString naming = QStringLiteral("title");      // title: "<Title>.mkv"; tv: Season per year, episodes by date (core::naming)
 
     QJsonObject toJson() const;
     static ChannelOptions fromJson(const QJsonObject& o, const ChannelOptions& defaults);

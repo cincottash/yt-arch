@@ -1,6 +1,7 @@
 #include "Library.h"
 
 #include "Naming.h"
+#include "Nfo.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -68,6 +69,7 @@ QJsonObject ChannelOptions::toJson() const
     o[QLatin1String("subtitles")] = subtitles;
     o[QLatin1String("sponsors")] = sponsors;
     o[QLatin1String("keep_newest")] = keepNewest;
+    o[QLatin1String("naming")] = naming;
     return o;
 }
 
@@ -80,6 +82,8 @@ ChannelOptions ChannelOptions::fromJson(const QJsonObject& o, const ChannelOptio
     str("format", c.format);
     str("subtitles", c.subtitles);
     str("sponsors", c.sponsors);
+    str("naming", c.naming);
+    if (c.naming != QLatin1String("title") && c.naming != QLatin1String("tv")) c.naming = d.naming;
     if (o.value(QLatin1String("new_kinds")).isArray()) {
         c.newKinds.clear();
         for (const QJsonValue& v : o.value(QLatin1String("new_kinds")).toArray()) c.newKinds << v.toString();
@@ -181,6 +185,8 @@ int findExisting(Channel& c)
         QRegularExpressionMatchIterator all = idInName.globalMatch(fi.completeBaseName());
         QString id;
         while (all.hasNext()) id = all.next().captured(1);   // the last [id] in the name
+        // A file named by its title only: its .nfo tells the id.
+        if (id.isEmpty()) id = nfo::youtubeIdOf(fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral(".nfo")));
         if (!id.isEmpty()) found.insert(id, fi.absoluteFilePath());
     }
     int changed = 0;
@@ -236,13 +242,20 @@ QStringList keepNewest(Channel& c)
     for (int i = keep; i < done.size(); ++i) {
         Video* v = done.at(i);
         const QFileInfo fi(v->file);
-        // Only files inside the channel's own folder, and only those named after this video's id.
+        // Only files inside the channel's own folder, and only this video's: named with its id, or (named by the
+        // title only) with its id in the .nfo beside it.
         if (root.isEmpty() || !QDir::cleanPath(fi.absoluteFilePath()).startsWith(root + QLatin1Char('/'))) continue;
         const QString base = fi.completeBaseName();
-        if (!base.contains(QLatin1Char('[') + v->id + QLatin1Char(']'))) continue;
         const QDir dir = fi.absoluteDir();
-        for (const QFileInfo& sib : dir.entryInfoList(QDir::Files))
-            if (sib.fileName().startsWith(base)) QFile::remove(sib.absoluteFilePath());
+        if (!base.contains(QLatin1Char('[') + v->id + QLatin1Char(']')) && nfo::youtubeIdOf(dir.filePath(base + QStringLiteral(".nfo"))) != v->id)
+            continue;
+        // Its files: "<base>.mkv", "<base>.nfo", "<base>.en.srt", "<base>-thumb.jpg"; never "<base> (2024-06-12).mkv",
+        // which is another video of the same title.
+        for (const QFileInfo& sib : dir.entryInfoList(QDir::Files)) {
+            if (!sib.fileName().startsWith(base)) continue;
+            const QString rest = sib.fileName().mid(base.size());
+            if (rest.startsWith(QLatin1Char('.')) || rest.startsWith(QLatin1String("-thumb."))) QFile::remove(sib.absoluteFilePath());
+        }
         deleted << v->title;
         v->status = Status::None;
         v->chosen = false;

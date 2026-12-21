@@ -66,7 +66,6 @@ void fields(Settings& s, F&& f)
     f("geometry", s.geometry);
     f("table_state", s.tableState);
     f("selected_channel", s.selectedChannel);
-    f("layout", s.layout);
     f("write_nfo", s.writeNfo);
     f("save_art", s.saveArt);
     f("embed_chapters", s.embedChapters);
@@ -140,7 +139,6 @@ bool Settings::load(const QString& path)
     pick(dataUnit, {QStringLiteral("auto"), QStringLiteral("MB"), QStringLiteral("GB")}, d.dataUnit);
     pick(speedUnit, {QStringLiteral("auto"), QStringLiteral("MB/s"), QStringLiteral("Mbit/s")}, d.speedUnit);
     pick(uploadedRange, {QStringLiteral("any"), QStringLiteral("week"), QStringLiteral("month"), QStringLiteral("year")}, d.uploadedRange);
-    pick(layout, {QStringLiteral("shows"), QStringLiteral("flat")}, d.layout);
     pick(startWith, {QStringLiteral("all"), QStringLiteral("newest10"), QStringLiteral("newest50"), QStringLiteral("none")}, d.startWith);
     pick(afterDownload, {QStringLiteral("nothing"), QStringLiteral("quit"), QStringLiteral("sleep"), QStringLiteral("shutdown")}, d.afterDownload);
     return true;
@@ -189,7 +187,6 @@ void Settings::resetView()
 void Settings::resetOptions()
 {
     const Settings d;
-    layout = d.layout;
     writeNfo = d.writeNfo;
     saveArt = d.saveArt;
     embedChapters = d.embedChapters;

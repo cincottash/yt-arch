@@ -547,6 +547,13 @@ QWidget* YouTubePage::buildLeft()
     m_csFormat->setToolTip(QStringLiteral("MKV keeps every quality as it is. MP4 plays on more devices without Jellyfin "
                                           "converting it."));
     form->addRow(QStringLiteral("Format"), m_csFormat);
+    m_csNaming = choiceBox({{QStringLiteral("title"), core::naming::namingLabel(QStringLiteral("title"))},
+                            {QStringLiteral("tv"), QStringLiteral("TV Episodes")}});
+    m_csNaming->setToolTip(QStringLiteral("Video Title: each file is the video's title (the upload date is added only when two "
+                                          "videos share a title).\nTV Episodes: the channel is a series, each year a season and "
+                                          "each video an episode numbered by its upload date (for a Jellyfin Shows library).\n"
+                                          "Videos already downloaded keep their names."));
+    form->addRow(QStringLiteral("Naming"), m_csNaming);
     m_csSubs = choiceBox(subtitleChoices());
     m_csSubs->setToolTip(QStringLiteral("Subtitles in this language, when the video has them."));
     form->addRow(QStringLiteral("Subtitles"), m_csSubs);
@@ -554,7 +561,7 @@ QWidget* YouTubePage::buildLeft()
     m_csSponsors->setToolTip(QStringLiteral("Sponsor segments as marked by SponsorBlock's community: kept, marked as "
                                             "chapters, or cut out of the video."));
     form->addRow(QStringLiteral("Sponsor Segments"), m_csSponsors);
-    for (QComboBox* c : {m_csQuality, m_csFormat, m_csSubs, m_csSponsors})
+    for (QComboBox* c : {m_csQuality, m_csFormat, m_csNaming, m_csSubs, m_csSponsors})
         connect(c, &QComboBox::currentIndexChanged, this, &YouTubePage::channelOptionsChanged);
 
     m_csNewBtn = new QToolButton;
@@ -1110,6 +1117,7 @@ void YouTubePage::loadChannelOptions()
     m_csFolder->setText(QDir::toNativeSeparators(c->options.folder));
     selectData(m_csQuality, c->options.quality);
     selectData(m_csFormat, c->options.format);
+    selectData(m_csNaming, c->options.naming);
     selectData(m_csSubs, c->options.subtitles);
     selectData(m_csSponsors, c->options.sponsors);
     for (QAction* a : std::as_const(m_csNewKinds)) a->setChecked(c->options.newKinds.contains(a->data().toString()));
@@ -1128,6 +1136,7 @@ void YouTubePage::channelOptionsChanged()
     c->options.folder = QDir::fromNativeSeparators(m_csFolder->text().trimmed());
     c->options.quality = m_csQuality->currentData().toString();
     c->options.format = m_csFormat->currentData().toString();
+    c->options.naming = m_csNaming->currentData().toString();
     c->options.subtitles = m_csSubs->currentData().toString();
     c->options.sponsors = m_csSponsors->currentData().toString();
     c->options.newKinds.clear();
@@ -1608,7 +1617,6 @@ void YouTubePage::withTools(std::function<void()> then)
 void YouTubePage::applyEngineOptions()
 {
     core::EngineOptions o;
-    o.layout = m_s.layout;
     o.writeNfo = m_s.writeNfo;
     o.saveArt = m_s.saveArt;
     o.embedChapters = m_s.embedChapters;
@@ -1624,7 +1632,8 @@ void YouTubePage::applyEngineOptions()
 void YouTubePage::writeChannelArt(const core::Channel& c)
 {
     if (m_engine->isSample() || c.folder().isEmpty()) return;
-    if (m_s.writeNfo) core::nfo::writeShow(c);
+    // tvshow.nfo only where the channel is a show: a channel of titled videos is a folder of videos.
+    if (m_s.writeNfo && c.options.naming == QLatin1String("tv")) core::nfo::writeShow(c);
     if (m_s.saveArt) {
         m_net->saveImage(c.avatarUrl, QDir(c.folder()).filePath(QStringLiteral("poster.jpg")));
         m_net->saveImage(c.bannerUrl, QDir(c.folder()).filePath(QStringLiteral("fanart.jpg")));
@@ -1679,7 +1688,10 @@ void YouTubePage::beginDownload()
             j.options = c.options;
             j.showFolder = c.folder();
             j.placeOnDay = core::naming::placeOnDay(c, v);
-            j.target = QDir(c.options.folder).filePath(core::naming::relativeBase(c, v, m_s.layout));
+            const core::naming::Clash clash = core::naming::titleClash(c, v);
+            j.addDate = clash.date;
+            j.addId = clash.id;
+            j.target = QDir(c.options.folder).filePath(core::naming::relativeBase(c, v));
             v.status = Status::Waiting;
             v.note.clear();
             jobs << j;

@@ -18,12 +18,13 @@ struct Job {
     ChannelOptions options;
     QString showFolder;          // the channel's own folder (Channel::folder())
     int placeOnDay = 1;          // the video's place among the channel's uploads that day (episode numbers)
+    bool addDate = false;        // title naming: an earlier video has the same title, so " (upload date)" is added
+    bool addId = false;          // ... and the same date too, so " [id]" as well
     QString target;              // a guess of the file's path without extension, from the listed upload date
 };
 
 // How downloads are done, from the Settings window.
 struct EngineOptions {
-    QString layout = QStringLiteral("shows");   // core::naming
     bool writeNfo = true;
     bool saveArt = true;
     bool embedChapters = true;

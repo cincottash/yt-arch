@@ -37,7 +37,7 @@ public:
 
     // The pieces, public for tests.
     static QString formatFor(const QString& quality, const QString& format);
-    static QString outputTemplate(const Job& job, const QString& layout);
+    static QString outputTemplate(const Job& job);   // by job.options.naming (core::naming)
     static QStringList downloadArgs(const Job& job, const EngineOptions& o, const QString& ffmpegDir, const QString& infoDir,
                                     qint64 limitBytesPerSecond);
     static QStringList listingArgs(const QString& tabUrl, const EngineOptions& o);
@@ -53,6 +53,12 @@ public:
     static QString filePathOf(const QString& printed);
     // The video file whose name ends in "[id]" somewhere in folder (not a thumbnail, subtitle or part file).
     static QString findVideoFile(const QString& folder, const QString& videoId);
+    // "<video>.en-orig.srt" (YouTube's captions in the spoken language) becomes "<video>.en.srt", which Jellyfin reads
+    // as English; when that one is there already (often the same text), the -orig copy goes. Returns files changed.
+    static int tidySubtitles(const QString& videoFile);
+    // TV naming: "Show - S2013E090300 - Title [id].mkv" (and its own files) becomes "Show - S2013E090301 - Title.mkv",
+    // the first place of that day not taken in the season's folder. Returns the place.
+    static int settleEpisode(QString* videoFile, const QString& videoId);
 
 private:
     struct Run {

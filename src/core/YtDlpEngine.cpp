@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace core {
 
@@ -222,23 +223,66 @@ QString YtDlpEngine::formatFor(const QString& quality, const QString& format)
     return QStringLiteral("bv*%1+ba/b%1/bv*+ba/b").arg(h);
 }
 
-QString YtDlpEngine::outputTemplate(const Job& job, const QString& layout)
+QString YtDlpEngine::outputTemplate(const Job& job)
 {
-    // The season and episode come from the real upload date, which yt-dlp knows once it has read the video's page.
+    // Dates come from the real upload date, which yt-dlp knows once it has read the video's page (the channel's
+    // list only has an approximate one).
     const QString show = naming::safeName(job.channelName, 80);
     const QString folder = escapeTemplate(QDir::fromNativeSeparators(job.showFolder));
-    const QString tail = QStringLiteral("%(title).100B [%(id)s].%(ext)s");
-    if (layout == QLatin1String("flat")) return folder + QLatin1Char('/') + tail;
-    const QString place = QStringLiteral("%1").arg(qBound(1, job.placeOnDay, 99), 2, 10, QLatin1Char('0'));
-    return QStringLiteral("%1/Season %(upload_date>%Y)s/%2 - S%(upload_date>%Y)sE%(upload_date>%m%d)s%3 - %4")
-        .arg(folder, escapeTemplate(show), place, tail);
+    if (job.options.naming != QLatin1String("tv")) {
+        QString name = QStringLiteral("%(title).150B");
+        if (job.addDate) name += QStringLiteral(" (%(upload_date>%Y-%m-%d)s)");
+        if (job.addId) name += QStringLiteral(" [%(id)s]");
+        return folder + QLatin1Char('/') + name + QStringLiteral(".%(ext)s");
+    }
+    // The place on the day ("00" here) is settled after the download (settleEpisode), from the real upload date: the
+    // channel's list only knows "11 years ago" for old videos, and 59 of them seemed to share one day (2026-12-20).
+    // The [id] keeps two downloads of the same day and title apart until then.
+    return QStringLiteral("%1/Season %(upload_date>%Y)s/%2 - S%(upload_date>%Y)sE%(upload_date>%m%d)s00 - %(title).120B [%(id)s].%(ext)s")
+        .arg(folder, escapeTemplate(show));
+}
+
+int YtDlpEngine::settleEpisode(QString* videoFile, const QString& videoId)
+{
+    const QFileInfo fi(*videoFile);
+    const QString base = fi.completeBaseName();
+    static const QRegularExpression re(QStringLiteral("^(.* - S\\d{4}E\\d{4})(\\d{2})( - .*)$"));
+    const QRegularExpressionMatch m = re.match(base);
+    if (!m.hasMatch()) return 1;
+    const QString prefix = m.captured(1);
+    QString rest = m.captured(3);
+    const QString idTag = QStringLiteral(" [%1]").arg(videoId);
+    if (rest.endsWith(idTag)) rest.chop(idTag.size());
+    // The places other episodes of that day already have.
+    const QDir dir = fi.absoluteDir();
+    static const QStringList kVideo = {QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("m4a")};
+    QSet<int> used;
+    for (const QFileInfo& o : dir.entryInfoList(QDir::Files)) {
+        if (o.completeBaseName() == base || !kVideo.contains(o.suffix().toLower())) continue;
+        const QRegularExpressionMatch om = re.match(o.completeBaseName());
+        if (om.hasMatch() && om.captured(1) == prefix && om.captured(2) != QLatin1String("00")) used.insert(om.captured(2).toInt());
+    }
+    int place = 1;
+    while (used.contains(place) && place < 99) ++place;
+    const QString newBase = QStringLiteral("%1%2%3").arg(prefix).arg(place, 2, 10, QLatin1Char('0')).arg(rest);
+    if (newBase == base) return place;
+    // The video and its own files ("<base>.nfo", "<base>.en.srt", "<base>-thumb.jpg") move to the new name.
+    for (const QFileInfo& sib : dir.entryInfoList(QDir::Files)) {
+        if (!sib.fileName().startsWith(base)) continue;
+        const QString tail = sib.fileName().mid(base.size());
+        if (!tail.startsWith(QLatin1Char('.')) && !tail.startsWith(QLatin1String("-thumb."))) continue;
+        const QString to = dir.filePath(newBase + tail);
+        if (QFileInfo::exists(to) || !QFile::rename(sib.absoluteFilePath(), to)) continue;
+        if (sib.absoluteFilePath() == fi.absoluteFilePath()) *videoFile = QDir::fromNativeSeparators(to);
+    }
+    return place;
 }
 
 QStringList YtDlpEngine::downloadArgs(const Job& job, const EngineOptions& o, const QString& ffmpegDir, const QString& infoDir,
                                       qint64 limitBytesPerSecond)
 {
     const ChannelOptions& c = job.options;
-    const QString out = outputTemplate(job, o.layout);
+    const QString out = outputTemplate(job);
     QString thumb = out;
     thumb.replace(QStringLiteral(".%(ext)s"), QStringLiteral("-thumb.%(ext)s"));
     QStringList a = {
@@ -329,6 +373,22 @@ QString YtDlpEngine::filePathOf(const QString& printed)
         if (!a.isEmpty() && a.first().isString()) return a.first().toString();
     }
     return s;
+}
+
+int YtDlpEngine::tidySubtitles(const QString& videoFile)
+{
+    const QFileInfo fi(videoFile);
+    const QString base = fi.completeBaseName();
+    const QDir dir = fi.absoluteDir();
+    int changed = 0;
+    for (const QFileInfo& s : dir.entryInfoList({QStringLiteral("*.srt"), QStringLiteral("*.vtt")}, QDir::Files)) {
+        if (!s.fileName().startsWith(base + QLatin1Char('.'))) continue;
+        const QString lang = s.fileName().mid(base.size() + 1).section(QLatin1Char('.'), 0, 0);   // "en-orig"
+        if (!lang.endsWith(QLatin1String("-orig"))) continue;
+        const QString plain = dir.filePath(QStringLiteral("%1.%2.%3").arg(base, lang.chopped(5), s.suffix()));
+        if (QFileInfo::exists(plain) ? QFile::remove(s.absoluteFilePath()) : QFile::rename(s.absoluteFilePath(), plain)) ++changed;
+    }
+    return changed;
 }
 
 QString YtDlpEngine::findVideoFile(const QString& folder, const QString& videoId)
@@ -426,7 +486,10 @@ void YtDlpEngine::onDone(Run* r, int exitCode)
         // The video file is what counts: with --ignore-errors a missing subtitle ends yt-dlp with exit code 1 even
         // though the video arrived. If the reported path isn't there, the file is looked for by the video's id.
         if (r->file.isEmpty() || !QFileInfo::exists(r->file)) {
-            const QString found = findVideoFile(r->job.showFolder, id);
+            QString found = findVideoFile(r->job.showFolder, id);   // a name with "[id]"
+            for (const char* ext : {"mkv", "mp4", "webm", "m4a"})   // the name the app expects (titles without odd characters)
+                if (found.isEmpty() && !r->job.target.isEmpty() && QFileInfo::exists(r->job.target + QLatin1Char('.') + QLatin1String(ext)))
+                    found = r->job.target + QLatin1Char('.') + QLatin1String(ext);
             if (!found.isEmpty()) {
                 if (!r->file.isEmpty()) emit detail(QStringLiteral("yt-dlp named %1, found it as %2.").arg(r->file, found));
                 r->file = found;
@@ -439,7 +502,10 @@ void YtDlpEngine::onDone(Run* r, int exitCode)
             }
             o.code = Outcome::Ok;
             o.file = QDir::fromNativeSeparators(r->file);
-            o.bytes = QFileInfo(r->file).size();
+            int place = r->job.placeOnDay;
+            if (r->job.options.naming == QLatin1String("tv")) place = settleEpisode(&o.file, id);
+            tidySubtitles(o.file);
+            o.bytes = QFileInfo(o.file).size();
             QFile f(info);
             if (f.open(QIODevice::ReadOnly)) {
                 const QJsonObject j = QJsonDocument::fromJson(f.readAll()).object();
@@ -447,7 +513,7 @@ void YtDlpEngine::onDone(Run* r, int exitCode)
                 o.title = j.value(QLatin1String("title")).toString();
                 o.uploaded = dateOf(j);
                 o.seconds = int(j.value(QLatin1String("duration")).toDouble());
-                if (m_options.writeNfo) nfo::writeEpisode(o.file, j, r->job.channelName, m_options.layout, r->job.placeOnDay);
+                if (m_options.writeNfo) nfo::writeEpisode(o.file, j, r->job.channelName, r->job.options.naming, place);
             }
         } else {
             const QString err = lastError(r->errors);

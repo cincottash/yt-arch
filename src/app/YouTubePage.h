@@ -186,6 +186,7 @@ private:
     QLineEdit* m_csFolder = nullptr;
     QComboBox* m_csQuality = nullptr;
     QComboBox* m_csFormat = nullptr;
+    QComboBox* m_csNaming = nullptr;
     QComboBox* m_csSubs = nullptr;
     QComboBox* m_csSponsors = nullptr;
     QToolButton* m_csNewBtn = nullptr;

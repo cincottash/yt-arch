@@ -34,7 +34,6 @@ struct Settings {
     QString selectedChannel;
 
     // Library (Settings window)
-    QString layout = QStringLiteral("shows");    // shows, flat (core::naming)
     bool writeNfo = true;                // Jellyfin info files (.nfo) beside each video
     bool saveArt = true;                 // thumbnails, channel poster and background
     bool embedChapters = true;

@@ -166,12 +166,13 @@ QWidget* SettingsDialog::libraryPage()
     v->addSpacing(6);
     v->addWidget(heading(QStringLiteral("FOLDERS AND FILE NAMES")));
     auto* form = new QFormLayout;
-    auto* layout = choice({{QStringLiteral("shows"), core::naming::layoutLabel(QStringLiteral("shows"))},
-                           {QStringLiteral("flat"), core::naming::layoutLabel(QStringLiteral("flat"))}},
-                          m_s.layout);
-    layout->setToolTip(QStringLiteral("Jellyfin Shows: add the library folder to Jellyfin as a Shows library. Each channel "
-                                      "is a series and each year a season."));
-    form->addRow(QStringLiteral("Folder Layout"), layout);
+    auto* layout = choice({{QStringLiteral("title"), core::naming::namingLabel(QStringLiteral("title"))},
+                           {QStringLiteral("tv"), core::naming::namingLabel(QStringLiteral("tv"))}},
+                          m_s.defaults.naming);
+    layout->setToolTip(QStringLiteral("How new channels name their videos; each channel's own choice is in its Channel Settings.\n"
+                                      "Video Title: each file is the video's title.\n"
+                                      "TV Episodes: each channel is a series and each year a season (a Jellyfin Shows library)."));
+    form->addRow(QStringLiteral("Naming for New Channels"), layout);
     v->addLayout(form);
     auto* example = note(QString());
     example->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -184,13 +185,14 @@ QWidget* SettingsDialog::libraryPage()
         vid.title = QStringLiteral("Building a Rocket Stove");
         vid.uploaded = QDate(QDate::currentDate().year(), 12, 14);
         c.videos << vid;
+        c.options.naming = m_s.defaults.naming;
         const QString ext = m_s.defaults.format == QLatin1String("mp4") ? QStringLiteral(".mp4") : QStringLiteral(".mkv");
         example->setText(QStringLiteral("For example: ") +
-                         QDir::toNativeSeparators(core::naming::relativeBase(c, vid, m_s.layout) + ext));
+                         QDir::toNativeSeparators(core::naming::relativeBase(c, vid) + ext));
     };
     updateExample();
     connect(layout, &QComboBox::currentIndexChanged, this, [this, layout, updateExample] {
-        m_s.layout = layout->currentData().toString();
+        m_s.defaults.naming = layout->currentData().toString();
         updateExample();
         changed();
     });
@@ -205,8 +207,9 @@ QWidget* SettingsDialog::libraryPage()
         v->addWidget(c);
     };
     check(QStringLiteral("Info Files (.nfo)"), m_s.writeNfo,
-          QStringLiteral("Each video's title, description and upload date in a file beside it, and the channel's in "
-                         "tvshow.nfo, so Jellyfin shows them without looking anything up."));
+          QStringLiteral("Each video's title, description and upload date in a file beside it (and, with TV naming, the "
+                         "channel's in tvshow.nfo), so Jellyfin shows them without looking anything up. It also tells this "
+                         "app which video a file is."));
     check(QStringLiteral("Thumbnails and Channel Pictures"), m_s.saveArt,
           QStringLiteral("Each video's thumbnail, and the channel's picture and banner as the series' poster and background."));
     check(QStringLiteral("Chapters Inside the Video"), m_s.embedChapters,

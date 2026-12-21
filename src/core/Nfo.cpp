@@ -2,7 +2,9 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QXmlStreamWriter>
 
@@ -29,22 +31,23 @@ bool save(const QString& path, const QByteArray& data)
 
 }  // namespace
 
-QByteArray episodeXml(const QJsonObject& info, const QString& showName, const QString& layout, int place)
+QByteArray episodeXml(const QJsonObject& info, const QString& showName, const QString& naming, int place)
 {
+    const bool tv = naming == QLatin1String("tv");
     QByteArray out;
     QXmlStreamWriter x(&out);
     x.setAutoFormatting(true);
     x.writeStartDocument(QStringLiteral("1.0"), true);
-    x.writeStartElement(QStringLiteral("episodedetails"));
+    x.writeStartElement(tv ? QStringLiteral("episodedetails") : QStringLiteral("movie"));
     x.writeTextElement(QStringLiteral("title"), info.value(QLatin1String("title")).toString());
-    x.writeTextElement(QStringLiteral("showtitle"), showName);
+    if (tv) x.writeTextElement(QStringLiteral("showtitle"), showName);
     x.writeTextElement(QStringLiteral("plot"), info.value(QLatin1String("description")).toString());
     const QDate date = uploadDate(info);
     if (date.isValid()) {
         x.writeTextElement(QStringLiteral("aired"), date.toString(Qt::ISODate));
         x.writeTextElement(QStringLiteral("premiered"), date.toString(Qt::ISODate));
         x.writeTextElement(QStringLiteral("year"), QString::number(date.year()));
-        if (layout != QLatin1String("flat")) {
+        if (tv) {
             x.writeTextElement(QStringLiteral("season"), QString::number(date.year()));
             x.writeTextElement(QStringLiteral("episode"),
                                QString::number(date.month() * 10000 + date.day() * 100 + qBound(1, place, 99)));
@@ -87,10 +90,19 @@ QByteArray showXml(const Channel& c)
     return out;
 }
 
-bool writeEpisode(const QString& videoFile, const QJsonObject& info, const QString& showName, const QString& layout, int place)
+bool writeEpisode(const QString& videoFile, const QJsonObject& info, const QString& showName, const QString& naming, int place)
 {
     const QFileInfo fi(videoFile);
-    return save(fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral(".nfo")), episodeXml(info, showName, layout, place));
+    return save(fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral(".nfo")), episodeXml(info, showName, naming, place));
+}
+
+QString youtubeIdOf(const QString& nfoFile)
+{
+    QFile f(nfoFile);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    static const QRegularExpression re(QStringLiteral("<uniqueid[^>]*type=\"youtube\"[^>]*>\\s*([A-Za-z0-9_-]{11})\\s*</uniqueid>"));
+    const QRegularExpressionMatch m = re.match(QString::fromUtf8(f.read(256 * 1024)));
+    return m.hasMatch() ? m.captured(1) : QString();
 }
 
 bool writeShow(const Channel& c)
