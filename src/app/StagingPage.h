@@ -31,7 +31,7 @@ class QScrollArea;
 class QTableView;
 class QToolButton;
 class QVBoxLayout;
-class CardMover;
+class Cards;
 class ListTable;
 
 struct StagingRow {
@@ -133,16 +133,8 @@ protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
-    struct Card {
-        QFrame* frame = nullptr;
-        QWidget* body = nullptr;
-        QToolButton* toggle = nullptr;
-        QWidget* head = nullptr;
-    };
-    static QString fk(const QString& title) { return QStringLiteral("staging/") + title; }
     QFrame* makeCard(const QString& title, QVBoxLayout** body);
     void setCardOpen(const QString& name, bool open, bool save = true);
-    void updateStretch();
     QWidget* buildLeft();
     QWidget* buildRight();
     QWidget* buildBottom();
@@ -192,8 +184,7 @@ private:
     QLabel* m_note = nullptr;
     QProgressBar* m_progress = nullptr;
 
-    QHash<QString, Card> m_cards;
-    CardMover* m_mover = nullptr;
+    Cards* m_cards = nullptr;
     QTimer m_saveTimer;
 
     // What's remembered between runs (staging.json in the app data folder)

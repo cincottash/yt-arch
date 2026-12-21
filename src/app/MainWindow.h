@@ -11,6 +11,7 @@
 
 class QAction;
 class QActionGroup;
+class QCheckBox;
 class QLabel;
 class QListWidget;
 class QListWidgetItem;
@@ -19,6 +20,7 @@ class QSlider;
 class QStackedWidget;
 class QToolButton;
 class Page;
+class PanelEdge;
 class StagingPage;
 class YouTubePage;
 
@@ -33,6 +35,9 @@ public:
     StagingPage* staging() const { return m_staging; }
     void showPage(const QString& key);
     QString currentPage() const;
+    static constexpr int kSidebarWidth = 200;   // the sidebar's usual width (double-click on its edge: back to it)
+    void setSidebarWidth(int px, bool save);   // kept (save) or only shown while its edge is dragged
+    PanelEdge* sidebarEdge() const { return m_sidebarEdge; }
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -79,6 +84,8 @@ private:
     QAction* m_detailedAct = nullptr;
     QAction* m_topAct = nullptr;
     QAction* m_lockAct = nullptr;
+    QCheckBox* m_lockBox = nullptr;          // Lock Cards in plain sight, in the header (the same as m_lockAct)
+    PanelEdge* m_sidebarEdge = nullptr;
     QSlider* m_opacitySlider = nullptr;
     QLabel* m_opacityValue = nullptr;
     QHash<QString, QAction*> m_goActions;

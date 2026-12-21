@@ -110,6 +110,15 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     s.readyFolder = QDir(tmp.path()).filePath(QStringLiteral("Ready for Jellyfin"));
     s.page = cli.isSet(QStringLiteral("page")) ? cli.value(QStringLiteral("page")) : QStringLiteral("youtube");
     if (cli.isSet(QStringLiteral("torrent-engine"))) s.torrentEngine = cli.value(QStringLiteral("torrent-engine"));   // shown only, never started
+    // Cards and panels: locked ones, Lock Cards, each column's cards (of the page shown), dragged widths.
+    if (cli.isSet(QStringLiteral("lock"))) s.lockedCards = cli.value(QStringLiteral("lock")).split(QLatin1Char(','));
+    s.lockCards = cli.isSet(QStringLiteral("lock-all"));
+    for (const bool left : {true, false}) {
+        const QString opt = left ? QStringLiteral("left-cards") : QStringLiteral("right-cards");
+        if (QStringList* order = s.cardOrder(s.page, left); order && cli.isSet(opt)) *order = cli.value(opt).split(QLatin1Char(','));
+    }
+    if (cli.isSet(QStringLiteral("left-width"))) s.setPanelWidth(s.page, cli.value(QStringLiteral("left-width")).toInt());
+    if (cli.isSet(QStringLiteral("sidebar-width"))) s.setPanelWidth(QStringLiteral("sidebar"), cli.value(QStringLiteral("sidebar-width")).toInt());
     core::SampleEngine engine;
     engine.bytesPerSecond = 60.0 * 1024 * 1024;
     auto* youtube = new YouTubePage(s, &engine, nullptr);
@@ -189,6 +198,12 @@ int main(int argc, char* argv[])
     cli.addOption({QStringLiteral("channel"), QStringLiteral("With --screenshot: the channel to show (0 is the first)."), QStringLiteral("n")});
     cli.addOption({QStringLiteral("hover"), QStringLiteral("With --screenshot: show the thumbnail of this row."), QStringLiteral("row")});
     cli.addOption({QStringLiteral("fold"), QStringLiteral("With --screenshot: cards to fold, as page/TITLE."), QStringLiteral("titles")});
+    cli.addOption({QStringLiteral("lock"), QStringLiteral("With --screenshot: cards locked one by one, as page/TITLE."), QStringLiteral("titles")});
+    cli.addOption({QStringLiteral("lock-all"), QStringLiteral("With --screenshot: Lock Cards on.")});
+    cli.addOption({QStringLiteral("left-cards"), QStringLiteral("With --screenshot: the left column's cards of the page shown, top to bottom."), QStringLiteral("titles")});
+    cli.addOption({QStringLiteral("right-cards"), QStringLiteral("With --screenshot: the right column's cards of the page shown, top to bottom."), QStringLiteral("titles")});
+    cli.addOption({QStringLiteral("left-width"), QStringLiteral("With --screenshot: the left column's width (px) on the page shown."), QStringLiteral("px")});
+    cli.addOption({QStringLiteral("sidebar-width"), QStringLiteral("With --screenshot: the sidebar's width (px)."), QStringLiteral("px")});
     cli.addOption({QStringLiteral("download"), QStringLiteral("With --screenshot: a download running.")});
     cli.addOption({QStringLiteral("settings-page"), QStringLiteral("With --screenshot: the Settings window at this page."), QStringLiteral("n")});
     cli.addOption({QStringLiteral("sample"), QStringLiteral("Open made-up sample channels whose downloads are only simulated (nothing is saved).")});

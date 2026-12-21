@@ -1,8 +1,10 @@
 #include "MainWindow.h"
 
 #include "AppData.h"
+#include "Cards.h"
 #include "FileDialogs.h"
 #include "Page.h"
+#include "PanelEdge.h"
 #include "StagingPage.h"
 #include "Themes.h"
 #include "YouTubePage.h"
@@ -10,6 +12,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QFrame>
@@ -38,6 +41,12 @@
 namespace {
 
 enum SidebarRole { KeyRole = Qt::UserRole + 1, GroupRole, BadgeRole, GlyphRole };
+
+constexpr int kSidebarLeast = 150;   // its edge dragged: at least (the page names still fit) ...
+constexpr int kSidebarMost = 360;    // ... and at most
+
+const QString kLockCardsTip = QStringLiteral("Every card stays where it is while this is on: none can be dragged. A card's "
+                                             "padlock locks that card alone.");
 
 // The sidebar: small uppercase group titles, and the pages with a sign, their name and a count at the right. Pages
 // still to come are shown muted (disabled, with a tooltip saying so).
@@ -166,6 +175,12 @@ MainWindow::MainWindow(Settings& s, YouTubePage* youtube, StagingPage* staging, 
     h->addWidget(buildSidebar());
     m_stack = new QStackedWidget;
     h->addWidget(m_stack, 1);
+    // The sidebar's edge: dragged, the sidebar gets wider or narrower and the page follows at once (kept between
+    // runs); double-click, its usual width. As the left column's edge on every page (Cards), and Biblioglot's panels.
+    m_sidebarEdge = new PanelEdge(m_sidebar, 6, 3, "sidebarEdge");
+    m_sidebarEdge->moving = [this](int px) { setSidebarWidth(px, false); };
+    m_sidebarEdge->done = [this](int px) { setSidebarWidth(px, true); };
+    m_sidebarEdge->reset = [this] { setSidebarWidth(kSidebarWidth, true); };
     v->addWidget(body, 1);
     setCentralWidget(central);
 
@@ -245,6 +260,15 @@ QWidget* MainWindow::buildHeader()
     });
     h->addWidget(m_notKept);
     h->addStretch();
+    // Lock Cards in plain sight, not only in the View menu, as in Red Dawn and Mandelscape (the user, 2026-12-20:
+    // "do it like we do in Mandelscape and Red Dawn"). Shown on the pages that have cards.
+    m_lockBox = new QCheckBox(QStringLiteral("Lock Cards"));
+    m_lockBox->setToolTip(kLockCardsTip);
+    m_lockBox->setChecked(m_s.lockCards);
+    connect(m_lockBox, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_lockAct) m_lockAct->setChecked(on);   // the menu item does the rest
+    });
+    h->addWidget(m_lockBox);
     m_samplePill = new QLabel(QStringLiteral("● Sample Channels"));
     m_samplePill->setObjectName(QStringLiteral("pill"));
     m_samplePill->setProperty("tone", QStringLiteral("warn"));
@@ -263,7 +287,7 @@ QWidget* MainWindow::buildSidebar()
     m_sidebar->setObjectName(QStringLiteral("sidebar"));
     m_sidebar->setItemDelegate(new SidebarDelegate(m_sidebar));
     m_sidebar->setMouseTracking(true);
-    m_sidebar->setFixedWidth(200);
+    m_sidebar->setFixedWidth(qBound(kSidebarLeast, m_s.panelWidth(QStringLiteral("sidebar"), kSidebarWidth), kSidebarMost));
     m_sidebar->setFrameShape(QFrame::NoFrame);
     m_sidebar->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     QString group;
@@ -330,6 +354,7 @@ void MainWindow::pageChanged()
         m_showLogAct->setChecked(page->activityShown());
     }
     if (m_goActions.contains(page->key())) m_goActions.value(page->key())->setChecked(true);
+    m_lockBox->setVisible(page->findChild<Cards*>(Qt::FindDirectChildrenOnly) != nullptr);   // not on Console
     updateHeader();
     saveSettingsSoon();
 }
@@ -449,9 +474,10 @@ void MainWindow::buildMenus()
     m_lockAct = m_viewMenu->addAction(QStringLiteral("&Lock Cards"));
     m_lockAct->setCheckable(true);
     m_lockAct->setChecked(m_s.lockCards);
-    m_lockAct->setToolTip(QStringLiteral("Cards can't be dragged to another place while this is on."));
+    m_lockAct->setToolTip(kLockCardsTip);
     connect(m_lockAct, &QAction::toggled, this, [this](bool on) {
         m_s.lockCards = on;
+        if (m_lockBox) m_lockBox->setChecked(on);   // the box in the header shows the same
         for (Page* p : std::as_const(m_pages)) p->setCardsLocked(on);
         saveSettingsSoon();
     });
@@ -605,10 +631,25 @@ void MainWindow::resetView()
     }
     if (m_topAct->isChecked()) m_topAct->setChecked(false);
     if (m_lockAct->isChecked()) m_lockAct->setChecked(false);
-    for (Page* p : std::as_const(m_pages)) p->resetView();
+    setSidebarWidth(kSidebarWidth, true);
+    for (Page* p : std::as_const(m_pages)) p->resetView();   // their cards' folds, locks, columns and widths too
     applyTheme();
     applyOpacity();
     pageChanged();
+    saveSettingsSoon();
+}
+
+void MainWindow::setSidebarWidth(int px, bool save)
+{
+    const int w = qBound(kSidebarLeast, px, kSidebarMost);
+    if (m_sidebar->width() != w || m_sidebar->minimumWidth() != w) {
+        m_sidebar->setFixedWidth(w);
+        if (QWidget* body = m_sidebar->parentWidget(); body && body->layout()) body->layout()->activate();
+    }
+    if (!save) return;
+    const int keep = w == kSidebarWidth ? 0 : w;   // the usual width isn't written down
+    if (m_s.panelWidth(QStringLiteral("sidebar"), 0) == keep) return;
+    m_s.setPanelWidth(QStringLiteral("sidebar"), keep);
     saveSettingsSoon();
 }
 

@@ -1,7 +1,7 @@
 #include "YouTubePage.h"
 
 #include "AppData.h"
-#include "CardMover.h"
+#include "Cards.h"
 #include "Choices.h"
 #include "FileDialogs.h"
 #include "Net.h"
@@ -232,6 +232,9 @@ YouTubePage::YouTubePage(Settings& s, core::Engine* engine, Tools* tools, QWidge
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(400);
     connect(&m_saveTimer, &QTimer::timeout, this, [this] { m_s.save(appdata::settingsFile()); });
+    m_cards = new Cards(s, key(), this);
+    connect(m_cards, &Cards::changed, this, &YouTubePage::saveSettingsSoon);
+    connect(m_cards, &Cards::toggled, this, [this](const QString& t, bool open) { if (t == kActivity) emit activityToggled(open); });
     m_uiTimer.setInterval(400);
     connect(&m_uiTimer, &QTimer::timeout, this, &YouTubePage::updateProgress);
     connect(&m_autoCheckTimer, &QTimer::timeout, this, [this] {
@@ -326,9 +329,6 @@ YouTubePage::YouTubePage(Settings& s, core::Engine* engine, Tools* tools, QWidge
     }
     applyEngineOptions();
 
-    for (const QString& t : {kAdd, kChannels, kOptions, kVideos, kProgress, kActivity})
-        if (m_s.foldedCards.contains(fk(t))) setCardOpen(t, false, false);
-    updateStretch();
     applyLook();
     if (m_s.autoCheck) m_autoCheckTimer.start(m_s.autoCheckHours * 3600 * 1000);
 
@@ -367,13 +367,10 @@ QString YouTubePage::badge() const
     return left > 0 ? core::fmt::count(left) : QString();
 }
 
-void YouTubePage::setCardsLocked(bool locked)
-{
-    if (m_mover) m_mover->setLocked(locked);
-}
+void YouTubePage::setCardsLocked(bool locked) { m_cards->setLocked(locked); }
 
 void YouTubePage::setActivityShown(bool shown) { setCardOpen(kActivity, shown); }
-bool YouTubePage::activityShown() const { return !m_s.foldedCards.contains(fk(kActivity)); }
+bool YouTubePage::activityShown() const { return m_cards->isOpen(kActivity); }
 void YouTubePage::focusSearch()
 {
     m_search->setFocus();
@@ -393,87 +390,20 @@ QToolButton* YouTubePage::linkButton(const QString& text)
     return b;
 }
 
+// The cards are the window's shared ones (Cards): a padlock and Hide/Show in the title row, dragged in their column
+// or into the other one, the left column's width dragged at its edge.
 QFrame* YouTubePage::makeCard(const QString& title, QVBoxLayout** body, QLabel** titleLabel)
 {
-    auto* frame = new QFrame;
-    frame->setObjectName(QStringLiteral("card"));
-    auto* lay = new QVBoxLayout(frame);
-    lay->setContentsMargins(14, 10, 14, 12);
-    lay->setSpacing(8);
-    // The title row: a click on it folds the card, a drag from it moves the card (CardMover).
-    auto* headRow = new QWidget;
-    auto* head = new QHBoxLayout(headRow);
-    head->setContentsMargins(0, 0, 0, 0);
-    auto* t = new QLabel(title);
-    t->setObjectName(QStringLiteral("cardTitle"));
-    head->addWidget(t, 1);
-    auto* toggle = linkButton(QStringLiteral("Hide ▾"));
-    head->addWidget(toggle);
-    lay->addWidget(headRow);
-    auto* b = new QWidget;
-    auto* bl = new QVBoxLayout(b);
-    bl->setContentsMargins(0, 0, 0, 0);
-    bl->setSpacing(8);
-    lay->addWidget(b, 1);
-    *body = bl;
-    if (titleLabel) *titleLabel = t;
-    m_cards.insert(title, {frame, b, toggle, headRow});
-    connect(toggle, &QToolButton::clicked, this, [this, title] {
-        const Card& c = m_cards[title];
-        setCardOpen(title, !c.body->isVisibleTo(c.frame));
-    });
-    return frame;
+    return m_cards->make(title, body, titleLabel);
 }
 
-void YouTubePage::setCardOpen(const QString& name, bool open, bool save)
-{
-    if (!m_cards.contains(name)) return;
-    const Card& c = m_cards[name];
-    c.body->setVisible(open);
-    c.toggle->setText(open ? QStringLiteral("Hide ▾") : QStringLiteral("Show ▴"));
-    c.frame->setSizePolicy(QSizePolicy::Preferred, open ? QSizePolicy::Preferred : QSizePolicy::Maximum);
-    m_s.foldedCards.removeAll(fk(name));
-    if (!open) m_s.foldedCards << fk(name);
-    if (name == kActivity) emit activityToggled(open);
-    updateStretch();
-    if (save) saveSettingsSoon();
-}
-
-void YouTubePage::updateStretch()
-{
-    if (!m_rightCol || !m_leftCol) return;
-    const bool videos = !m_s.foldedCards.contains(fk(kVideos));
-    const bool activity = !m_s.foldedCards.contains(fk(kActivity));
-    m_rightCol->setStretchFactor(m_videosCard, videos ? 4 : 0);
-    m_rightCol->setStretchFactor(m_activityCard, activity ? 1 : 0);
-    m_rightCol->setStretch(m_rightCol->count() - 1, (videos || activity) ? 0 : 1);
-    const bool channels = !m_s.foldedCards.contains(fk(kChannels));
-    m_leftCol->setStretchFactor(m_channelsCard, channels ? 1 : 0);
-    m_leftCol->setStretch(m_leftCol->count() - 1, channels ? 0 : 1);
-}
+void YouTubePage::setCardOpen(const QString& name, bool open, bool save) { m_cards->setOpen(name, open, save); }
 
 void YouTubePage::setupCardMover()
 {
-    m_mover = new CardMover(this);
-    m_mover->addColumn(QStringLiteral("left"), m_leftCol, m_leftScroll->widget(), m_leftScroll);
-    m_mover->addColumn(QStringLiteral("right"), m_rightCol, m_rightWidget, m_rightWidget);
-    for (const QString& t : {kAdd, kChannels, kOptions})
-        m_mover->addCard(QStringLiteral("left"), m_cards[t].frame, t, m_cards[t].head);
-    for (const QString& t : {kVideos, kProgress, kActivity})
-        m_mover->addCard(QStringLiteral("right"), m_cards[t].frame, t, m_cards[t].head);
-    m_mover->applyOrder(QStringLiteral("left"), m_s.leftCards);
-    m_mover->applyOrder(QStringLiteral("right"), m_s.rightCards);
-    m_mover->setLocked(m_s.lockCards);
-    connect(m_mover, &CardMover::moved, this, [this](const QString& column) {
-        if (column == QLatin1String("left")) m_s.leftCards = m_mover->order(column);
-        else m_s.rightCards = m_mover->order(column);
-        updateStretch();
-        saveSettingsSoon();
-    });
-    connect(m_mover, &CardMover::clicked, this, [this](const QString& title) {
-        const Card& c = m_cards[title];
-        setCardOpen(title, !c.body->isVisibleTo(c.frame));
-    });
+    // The list of videos takes most of the spare height, the log and the channel list a part each, wherever they are.
+    m_cards->setup(m_leftCol, m_leftScroll->widget(), m_leftScroll, {kAdd, kChannels, kOptions}, &m_s.leftCards,
+                   m_rightCol, m_rightWidget, {kVideos, kProgress, kActivity}, &m_s.rightCards, {kVideos, kActivity, kChannels});
 }
 
 QWidget* YouTubePage::buildLeft()
@@ -2028,14 +1958,11 @@ void YouTubePage::settingsReset()
 // This page's part of View > Reset View Options (Settings::resetView() has already put the values back).
 void YouTubePage::resetView()
 {
-    for (const QString& name : m_cards.keys()) setCardOpen(name, true, false);
+    m_cards->resetView();   // folds, locks, columns, the left column's width
     if (m_thumbsAct) {
         const QSignalBlocker b(m_thumbsAct);
         m_thumbsAct->setChecked(m_s.showThumbnails);
     }
-    m_mover->applyOrder(QStringLiteral("left"), {});
-    m_mover->applyOrder(QStringLiteral("right"), {});
-    updateStretch();
     if (m_dataUnitGroup)
         for (QAction* a : m_dataUnitGroup->actions()) a->setChecked(a->data().toString() == m_s.dataUnit);
     if (m_speedUnitGroup)

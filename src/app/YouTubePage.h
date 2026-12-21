@@ -32,7 +32,7 @@ class QScrollArea;
 class QSpinBox;
 class QToolButton;
 class QVBoxLayout;
-class CardMover;
+class Cards;
 class Net;
 class ThumbPreview;
 class Tools;
@@ -84,13 +84,6 @@ protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
-    struct Card {
-        QFrame* frame = nullptr;
-        QWidget* body = nullptr;
-        QToolButton* toggle = nullptr;
-        QWidget* head = nullptr;
-    };
-    static QString fk(const QString& title) { return QStringLiteral("youtube/") + title; }   // the saved fold key
 
     // Building the page
     void buildMenus();
@@ -100,7 +93,6 @@ private:
     QFrame* makeCard(const QString& title, QVBoxLayout** body, QLabel** titleLabel = nullptr);
     QToolButton* linkButton(const QString& text);
     void setCardOpen(const QString& name, bool open, bool save = true);
-    void updateStretch();
     void setupCardMover();
 
     // Channels
@@ -233,8 +225,7 @@ private:
     QActionGroup* m_speedUnitGroup = nullptr;
     QActionGroup* m_afterGroup = nullptr;
 
-    QHash<QString, Card> m_cards;
-    CardMover* m_mover = nullptr;
+    Cards* m_cards = nullptr;
     QTimer m_saveTimer;
     QTimer m_uiTimer;                      // the Progress card, while a download runs
     QTimer m_autoCheckTimer;
