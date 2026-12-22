@@ -9,7 +9,7 @@ one file to run on Windows.
 > and has been tested with real downloads; the rest is built and tested on test data, but not yet against a real
 > Jellyfin server. [Status](#status) says exactly what works.
 
-![The YouTube page: three channels on the left, the chosen channel's videos on the right with their upload dates, lengths, sizes and states, and the channel's own options below the list of channels](.github/screenshot.png)
+![The YouTube page: three channels on the left, the chosen channel's videos on the right with their type, upload dates, lengths, sizes and states, and the channel's own options below the list of channels](.github/screenshot.png)
 
 ## A quick look
 
@@ -40,12 +40,12 @@ one file to run on Windows.
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src=".github/readme/torrents.png" alt="The Torrents page with the built-in engine chosen: connection, port and speed limits"><br>
-<b>Torrents, two ways.</b> qBittorrent through its Web UI, or the built-in engine, with or without a VPN.
+<img src=".github/readme/torrents.png" alt="The Torrents page with the built-in engine chosen, and the Search card listing results from several torrent sites with their size, seeds and leechers"><br>
+<b>Torrents, two ways, and search.</b> qBittorrent through its Web UI or the built-in engine, with or without a VPN; torrent sites searched with qBittorrent's plugins.
 </td>
 <td width="50%" valign="top">
-<img src=".github/readme/server.png" alt="The Server page: a saved server, its status card, and the file list of the server"><br>
-<b>Looks after the server.</b> Its disk space and Jellyfin's state, a file manager and an SSH console.
+<img src=".github/readme/server.png" alt="The Server page connected: the status card, and the file manager with a clickable path, Places, the folder's list and a preview of the chosen folder"><br>
+<b>A file manager on the server.</b> Places, a clickable path, Back and Forward, Trash and Undo, previews, Properties; plus its disk space, Jellyfin's state and an SSH console.
 </td>
 </tr>
 <tr>
@@ -62,15 +62,16 @@ one file to run on Windows.
 
 ## What it does
 
-- **YouTube:** paste a channel's link, tick the videos you want (videos, Shorts, live streams), choose the quality,
-  format, subtitles and naming, and download. Checks for new videos by itself, and can keep only the newest ones.
+- **YouTube:** paste a channel's link, choose what it includes (videos, Shorts, live streams) and tick the videos
+  you want, choose the quality, format, subtitles and naming, and download. Checks for new videos by itself, and can keep only the newest ones.
 - **Staging:** reads the folder your torrents download into, recognizes movies and episodes from their release
   names (with IMDb's own title list, kept on your PC), and makes Jellyfin-named copies in a Ready folder: hard links
   on the same drive, so they take no extra space and the originals keep seeding.
 - **Transfer:** sends the Ready folder to the server, with rsync through WSL or over SFTP.
-- **Server and Console:** saved SSH servers, their status (disk space, uptime, whether Jellyfin runs), a file
-  manager, and terminal tabs.
-- **Torrents:** the torrents in qBittorrent (through its Web UI), or downloaded by the app's own engine.
+- **Server and Console:** saved SSH servers (key sign-in set up with one click), their status (disk space,
+  uptime, whether Jellyfin runs), a full file manager on the server, and terminal tabs.
+- **Torrents:** the torrents in qBittorrent (through its Web UI), or downloaded by the app's own engine, and a search
+  of torrent sites with qBittorrent's search plugins.
 - **Network:** ExpressVPN, Tailscale, DuckDNS and Nginx Proxy Manager in one place.
 - **The window:** 44 color themes, cards that fold, move and lock, resizable panels and columns, and keyboard
   shortcuts you can change.
@@ -80,11 +81,12 @@ one file to run on Windows.
 | Part | State | What has been tried |
 |---|---|---|
 | **YouTube** | ✅ Works | Real downloads of real channels: listing, quality, MKV, subtitles, thumbnails, `.nfo` files, both namings, titles with characters Windows doesn't allow. |
-| **Staging** | 🟡 Built, tested on test data | Release names from a real download folder are recognized; the IMDb title list was tested with a small sample of IMDb's files, not the full download. |
+| **Staging** | ✅ Works | Release names from a real download folder are recognized; IMDb's whole title list (about 590,000 titles) downloads and is ready in under 20 seconds, and gives movies and episodes their IMDb IDs. |
 | **Transfer** | 🟡 Built, partly tried | rsync through WSL was run for real into a local folder; SFTP against a public test server. Not yet sent to a real Jellyfin server. |
-| **Server and Console** | 🟡 Built, partly tried | SSH, host keys, the file manager and the terminal against a public test server. Not yet a real Jellyfin server. |
+| **Server and Console** | 🟡 Works, being tried | Key sign-in set up on a real home server; its folders, search, Properties and Trash read there. Changing files (copy, move, Trash, archives, uploads) tested on a test server on this PC, not yet on the real one. |
 | **Torrents: qBittorrent** | 🟡 Built, tested against a stand-in | Needs qBittorrent's Web UI switched on; not yet tried with a real qBittorrent. |
-| **Torrents: built-in engine** | 🟡 Built, tested on this PC | Two engines downloading from each other on one PC, a restart, pause and resume. Not yet a real torrent from the internet, and the VPN-only mode not yet with a real VPN. |
+| **Torrent search** | ✅ Works | qBittorrent's search plugins, run here with Python: a real search found results in under a second. Through qBittorrent's own search: tested against a stand-in. |
+| **Torrents: built-in engine** | ✅ Works (without the VPN) | A real torrent from the internet (an open film, 123 MB) downloaded in 43 seconds; two engines on one PC, a restart, pause and resume. The VPN-only mode not yet tried with the VPN on. |
 | **Network** | 🟠 Started | ExpressVPN's status is read for real; connecting, Tailscale, DuckDNS and Nginx Proxy Manager are untested. |
 | **Jellyfin library refresh** | 🟠 Untested | Asks Jellyfin to scan after downloads (needs an API key); not yet tried with a real server. |
 | **Linux** | ⬜ Not yet | The code is meant to build on Linux, but it hasn't been built there yet. |
@@ -107,7 +109,10 @@ itself), **ffmpeg** and **Deno**. An ffmpeg already on your PC is used instead o
 2. In **Channel Settings**, choose where it goes (**Save To**, your Jellyfin library folder), the **Quality**,
    **Format** (MKV or MP4), **Naming**, **Subtitles** and **Sponsor Segments** (kept, marked as chapters, or cut,
    from SponsorBlock).
-3. Tick the videos you want, or use **Show** and **Uploaded** to narrow the list, then press **Start Download**.
+3. Choose what the channel includes with **Include**, above its videos: Videos, Shorts, Live Streams, **Shorts
+   Only** or **Everything**. Kinds left out are hidden and never downloaded (files already downloaded stay); the
+   **Type** column shows each video's kind.
+4. Tick the videos you want, or use **Uploaded** and the search box to narrow the list, then press **Start Download**.
 
 **Naming**, chosen per channel:
 
@@ -125,10 +130,11 @@ after the listing (about a minute for 100 Shorts); the list fills in as they com
 
 **Deleted a video?** The app notices when a downloaded video's file is gone from the library folder (at the start,
 when you pick a channel, when you come back to the window, or with **Refresh From Disk**): it's marked **Deleted**
-and unticked, so it isn't downloaded again unless you tick it. A file put back is found again.
+and unticked, so it isn't downloaded again unless you tick it. A file put back is found again. **Clear Status** (a
+right-click on selected videos) blanks a Failed, Unavailable or Deleted status.
 
-**Keeping channels up to date:** **Check for New Videos** finds new uploads; **Download New** (in Channel Settings)
-chooses which kinds are ticked by themselves. The Settings window can check every few hours while the app runs,
+**Keeping channels up to date:** **Check for New Videos** finds new uploads; those of the kinds a channel includes
+are ticked by themselves. The Settings window can check every few hours while the app runs,
 and `yt-arch --update-all` does a whole round without a window, for Windows Task Scheduler.
 
 **Members-only or age-restricted videos:** choose a browser you're signed in to YouTube with in
@@ -142,8 +148,22 @@ and `yt-arch --update-all` does a whole round without a window, for Windows Task
   The original files are never renamed or moved.
 - **Transfer** sends the Ready folder to a saved server (rsync through WSL, or SFTP) or to a folder such as a
   mounted share. **Preview** shows what would be sent.
-- **Server** keeps your SSH servers (passwords in Windows Credential Manager). The first connection shows the
-  server's key to trust. **Console** opens terminal tabs on them.
+- **Server** keeps your SSH servers. **Set Up Key Sign-In** (in a server's settings, or offered by **Connect**) asks
+  for the password once, adds this PC's key to the server and from then on signs in without a password; it also
+  gives WSL a copy for rsync. A server your PC's OpenSSH already trusts isn't asked about; a new one shows its key to
+  trust. **Console** opens terminal tabs on them.
+- **The file manager** (the Server page's Files card) works on the server itself:
+  - **Getting around:** a clickable path (Ctrl+L to type one), **Back** and **Forward** (the mouse's side buttons,
+    Alt+Left / Alt+Right), `..` for the folder above, and **Places**: Home, the Media Folder, Root, the Trash, and
+    folders pinned or opened lately.
+  - **Finding:** a filter as you type (Ctrl+I); Enter searches every folder below; Ctrl+H shows hidden files; the
+    preview pane (Alt+P) shows pictures, text and a video's length.
+  - **Changing:** cut, copy, paste and duplicate (done on the server, nothing goes through this PC), drag and drop
+    onto folders, Places or the path, Delete to the **Trash** (with **Restore**), Shift+Delete for good, **Undo**
+    (Ctrl+Z), renaming several files at once (F2), new folders and text files, **Compress** and **Extract**.
+  - **With Windows:** drop files and folders from Explorer to upload them, drag items onto Explorer to download them.
+  - **Properties** (Alt+Enter): a folder's size, how many files and folders it holds, dates, free space, and its
+    permissions and owner, which can be changed.
 
 ### Torrents
 
@@ -156,6 +176,10 @@ Choose the **Engine**:
   off nothing is sent.
 
 **Open in Staging** takes a finished torrent's folder to the Staging page.
+
+**Search** looks through torrent sites with qBittorrent's search plugins (add or update them in qBittorrent's
+Search tab). With qBittorrent connected its own search runs; otherwise the same plugins run here with Python. Pick a
+category and all plugins or one; double-click a result to download it with the engine in use.
 
 ### The window
 
@@ -173,9 +197,9 @@ Choose the **Engine**:
 ## Work in progress and to do
 
 - **A new name.** *yt-arch* is a working name; the app gets its final name before the first release.
-- **Real-world tests:** the real Jellyfin server (SSH, transfer, library refresh), a real torrent download with and
-  without the VPN, qBittorrent's Web UI, ExpressVPN connect and disconnect, Tailscale, DuckDNS and Nginx Proxy
-  Manager, the full IMDb title list.
+- **Real-world tests:** changing files on the real server and sending to it (transfer, library refresh), a torrent
+  download with the VPN on, qBittorrent's Web UI, ExpressVPN connect and disconnect, Tailscale, DuckDNS and Nginx
+  Proxy Manager.
 - **Releases:** automatic builds on GitHub (the Windows exe and a Linux AppImage) and a release for every merge.
 - **Linux:** a first build and tests.
 

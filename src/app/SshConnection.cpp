@@ -16,6 +16,9 @@ SshConnection::SshConnection(QObject* parent) : QObject(parent), m_session(std::
 SshConnection::~SshConnection()
 {
     *m_stop = true;
+    // A call still waiting on the network (a server that stopped answering) fails at once, so the thread ends and
+    // the app can quit (it was destroyed while still running and the app crashed, 2026-12-21).
+    m_session->abort();
     auto session = m_session;
     QMetaObject::invokeMethod(m_worker, [session] { session->disconnect(); }, Qt::QueuedConnection);
     m_thread.quit();

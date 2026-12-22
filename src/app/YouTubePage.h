@@ -145,7 +145,10 @@ private:
     int previewWidth() const;
     void updateSummary();
     void updateEmptyText();
-    void updateShowButton();
+    void updateIncludeButton();
+    // Include changed: kinds turned on tick their videos not downloaded yet, kinds turned off untick them and hide.
+    void setIncluded(const QStringList& kinds);
+    void clearStatuses(const QList<int>& rows);   // source rows
 
     // Downloads
     void beginDownload();
@@ -209,8 +212,6 @@ private:
     QComboBox* m_csNaming = nullptr;
     QComboBox* m_csSubs = nullptr;
     QComboBox* m_csSponsors = nullptr;
-    QToolButton* m_csNewBtn = nullptr;
-    QList<QAction*> m_csNewKinds;
     QCheckBox* m_csKeep = nullptr;
     QSpinBox* m_csKeepCount = nullptr;
     QLabel* m_csKeepUnit = nullptr;
@@ -223,8 +224,10 @@ private:
     QFrame* m_progressCard = nullptr;
     QFrame* m_activityCard = nullptr;
     QLabel* m_videosTitle = nullptr;
-    QToolButton* m_showBtn = nullptr;
-    QList<QAction*> m_showKinds;
+    QToolButton* m_includeBtn = nullptr;     // Include: the chosen channel's kinds of uploads
+    QList<QAction*> m_includeKinds;
+    QAction* m_includeOnlyShorts = nullptr;
+    QAction* m_includeAll = nullptr;
     QComboBox* m_rangeCombo = nullptr;
     QLineEdit* m_search = nullptr;
     VideoTable* m_table = nullptr;
@@ -247,6 +250,7 @@ private:
     QList<QAction*> m_channelActions;      // need a chosen channel
     QAction* m_removeAct = nullptr;        // also the channel list's (Delete there)
     QAction* m_retryAct = nullptr;
+    QAction* m_clearStatusAct = nullptr;   // the selected videos' Failed, Unavailable or Deleted made blank
     QAction* m_libraryAct = nullptr;       // Open Library Folder
     QAction* m_channelFolderAct = nullptr; // Open Channel Folder
     QAction* m_copyLinksAct = nullptr;     // the chosen videos' links (Ctrl+C in the video list)

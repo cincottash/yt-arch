@@ -30,7 +30,6 @@ struct Settings {
     QString dataUnit = QStringLiteral("auto");    // auto, KB, MB, GB, TB
     QString speedUnit = QStringLiteral("auto");   // auto, KB/s, MB/s, Mbit/s
     int speedAverageSeconds = 10;                 // 5, 10, 30, 60: the download speed shown is averaged over this long
-    QStringList showKinds = {QStringLiteral("video"), QStringLiteral("short"), QStringLiteral("stream")};
     QString uploadedRange = QStringLiteral("any");   // any, week, month, year
     QByteArray geometry;
     QByteArray tableState;
@@ -80,6 +79,9 @@ struct Settings {
     QString currentServer;               // by name
     QString serverPath;                  // the folder last open on the Server page
     QByteArray serverTableState;
+    bool serverShowHidden = false;       // files and folders whose name starts with "." (Ctrl+H)
+    bool serverPreview = false;          // the preview pane (Alt+P); off at first, as in File Explorer and Dolphin
+    QByteArray serverSplit;              // Places | list | preview widths
 
     // Transfer (its own page)
     QString transferFrom;                // empty: the Ready folder
@@ -100,6 +102,7 @@ struct Settings {
     bool torrentVpnOnly = false;         // the built-in engine only through the VPN (nothing sent while it's off)
     QString torrentSaveTo;               // the Save To folder last chosen; empty: the engine's default folder
     QByteArray torrentsTableState;
+    QByteArray torrentSearchTableState;  // the Search card's results
     QStringList torrentsLeftCards, torrentsRightCards;
 
     // Network (secrets in the credential store)

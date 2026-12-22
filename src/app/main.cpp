@@ -12,6 +12,7 @@
 #include "Tools.h"
 #include "YouTubePage.h"
 #include "core/SampleEngine.h"
+#include "core/Ssh.h"
 #include "core/YtDlpEngine.h"
 
 #ifdef Q_OS_WIN
@@ -90,6 +91,7 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
 {
     const QString out = cli.value(QStringLiteral("screenshot"));
     QTemporaryDir tmp;
+    if (qEnvironmentVariableIsSet("YTA_KEEP_TEMP")) tmp.setAutoRemove(false);   // the test scripts: nothing deleted
     if (!tmp.isValid() || appdata::resolve(tmp.path(), nullptr).isEmpty()) {
         fprintf(stderr, "Can't make a temporary app data folder\n");
         return 2;
@@ -156,6 +158,10 @@ int screenshot(QApplication& app, const QCommandLineParser& cli)
     int delay = cli.isSet(QStringLiteral("download")) ? 3500 : 900;
     QTimer::singleShot(delay, &w, [&] {
         if (cli.isSet(QStringLiteral("hover"))) youtube->hoverRowForShots(cli.value(QStringLiteral("hover")).toInt());
+        for (Page* p : more) {
+            if (auto* sp = qobject_cast<ServerPage*>(p); sp && cli.isSet(QStringLiteral("server-sample"))) sp->showSampleForScreenshot();
+            if (auto* tp = qobject_cast<TorrentsPage*>(p); tp && cli.isSet(QStringLiteral("search-sample"))) tp->showSearchSampleForScreenshot();
+        }
         QWidget* target = &w;
         SettingsDialog* dlg = nullptr;
         if (cli.isSet(QStringLiteral("settings-page"))) {
@@ -208,6 +214,8 @@ int main(int argc, char* argv[])
     cli.addOption({QStringLiteral("left-width"), QStringLiteral("With --screenshot: the left column's width (px) on the page shown."), QStringLiteral("px")});
     cli.addOption({QStringLiteral("sidebar-width"), QStringLiteral("With --screenshot: the sidebar's width (px)."), QStringLiteral("px")});
     cli.addOption({QStringLiteral("download"), QStringLiteral("With --screenshot: a download running.")});
+    cli.addOption({QStringLiteral("server-sample"), QStringLiteral("With --screenshot: the Server page's file manager with made-up folders.")});
+    cli.addOption({QStringLiteral("search-sample"), QStringLiteral("With --screenshot: the Torrents page's search with made-up results.")});
     cli.addOption({QStringLiteral("settings-page"), QStringLiteral("With --screenshot: the Settings window at this page."), QStringLiteral("n")});
     cli.addOption({QStringLiteral("sample"), QStringLiteral("Open made-up sample channels whose downloads are only simulated (nothing is saved).")});
     cli.addOption({QStringLiteral("update-all"), QStringLiteral("Check every channel and download what's chosen, with no window, then quit "
@@ -247,6 +255,8 @@ int main(int argc, char* argv[])
     }
     Settings settings;
     settings.load(appdata::settingsFile());
+    // A server already trusted with OpenSSH on this PC (`ssh user@host`) isn't asked about again; the file is only read.
+    core::SshSession::setAlsoTrusted(QDir::home().filePath(QStringLiteral(".ssh/known_hosts")));
 
     Tools tools(QDir(appdata::folder()).filePath(QStringLiteral("tools")));
     core::YtDlpEngine realEngine;

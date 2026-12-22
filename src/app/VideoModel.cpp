@@ -88,6 +88,15 @@ int VideoModel::rowCount(const QModelIndex& parent) const
 
 int VideoModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : ColumnCount; }
 
+QString VideoModel::typeText(core::Kind k)
+{
+    switch (k) {
+    case core::Kind::Short: return QStringLiteral("Short");
+    case core::Kind::Stream: return QStringLiteral("Live");
+    default: return QStringLiteral("Video");
+    }
+}
+
 QString VideoModel::statusText(const core::Video& v) const
 {
     switch (v.status) {
@@ -113,6 +122,7 @@ QVariant VideoModel::data(const QModelIndex& index, int role) const
     case Qt::DisplayRole:
         switch (col) {
         case Title: return v->title;
+        case Type: return typeText(v->kind);
         case Uploaded: return v->uploaded.isValid() ? QLocale::system().toString(v->uploaded, QLocale::ShortFormat) : QString();
         case Length: return v->seconds > 0 ? core::fmt::length(v->seconds) : QString();   // not known yet: blank, not 0:00
         case Size: return v->bytes > 0 ? core::fmt::size(v->bytes, m_unit) : QString();
@@ -151,6 +161,11 @@ QVariant VideoModel::data(const QModelIndex& index, int role) const
             if (!v->chosen) t += QStringLiteral("\nLeft out: tick it to add it to the library.");
             return t;
         }
+        if (col == Type) {
+            if (v->kind == core::Kind::Short) return QStringLiteral("A Short: a vertical video of up to three minutes.");
+            if (v->kind == core::Kind::Stream) return QStringLiteral("A live stream, or the recording of one.");
+            return QStringLiteral("A video from the channel's Videos tab.");
+        }
         if (col == Size && v->bytes > 0) return QStringLiteral("An estimate at the channel's quality.");
         if ((col == Length || col == Uploaded) && (v->seconds <= 0 || !v->uploaded.isValid()))
             return QStringLiteral("Not known yet: YouTube lists Shorts without their length and date, so they're looked up one by one after the listing.");
@@ -158,6 +173,7 @@ QVariant VideoModel::data(const QModelIndex& index, int role) const
     case SortRole:
         switch (col) {
         case Title: return v->title.toLower();
+        case Type: return int(v->kind);
         case Uploaded: return v->uploaded;
         case Length: return v->seconds;
         case Size: return v->bytes;
@@ -189,6 +205,7 @@ QVariant VideoModel::headerData(int section, Qt::Orientation o, int role) const
     if (role == Qt::DisplayRole) {
         switch (section) {
         case Title: return QStringLiteral("Title");
+        case Type: return QStringLiteral("Type");
         case Uploaded: return QStringLiteral("Uploaded");
         case Length: return QStringLiteral("Length");
         case Size: return QStringLiteral("Size");
@@ -202,6 +219,8 @@ QVariant VideoModel::headerData(int section, Qt::Orientation o, int role) const
         return int(section == Uploaded || section == Length || section == Size ? Qt::DescendingOrder : Qt::AscendingOrder);
     if (role == Qt::ToolTipRole && section == Title)
         return QStringLiteral("Ticked videos are part of the library and downloaded on Start.");
+    if (role == Qt::ToolTipRole && section == Type)
+        return QStringLiteral("Video, Short or Live. Include, above the list, chooses which kinds the channel downloads.");
     return {};
 }
 

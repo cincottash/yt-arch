@@ -33,6 +33,9 @@ void fields(Settings& s, F&& f)
     f("current_server", s.currentServer);
     f("server_path", s.serverPath);
     f("server_table_state", s.serverTableState);
+    f("server_show_hidden", s.serverShowHidden);
+    f("server_preview", s.serverPreview);
+    f("server_split", s.serverSplit);
     f("transfer_from", s.transferFrom);
     f("transfer_target", s.transferTarget);
     f("transfer_server", s.transferServer);
@@ -52,6 +55,7 @@ void fields(Settings& s, F&& f)
     f("qbt_url", s.qbtUrl);
     f("qbt_user", s.qbtUser);
     f("torrents_table_state", s.torrentsTableState);
+    f("torrent_search_table_state", s.torrentSearchTableState);
     f("torrents_left_cards", s.torrentsLeftCards);
     f("torrents_right_cards", s.torrentsRightCards);
     f("duck_domains", s.duckDomains);
@@ -67,10 +71,11 @@ void fields(Settings& s, F&& f)
     f("speed_unit", s.speedUnit);
     f("speed_average_seconds", s.speedAverageSeconds);
     f("shortcuts", s.shortcuts);
-    f("show_kinds", s.showKinds);
+    // The kinds shown are each channel's Include now (ChannelOptions); "show_kinds" is no longer read.
     f("uploaded_range", s.uploadedRange);
     f("geometry", s.geometry);
-    f("table_state", s.tableState);
+    // The video list's layout: "table_state" held it before the Type column; that layout no longer fits the columns.
+    f("video_table_state", s.tableState);
     f("selected_channel", s.selectedChannel);
     f("transfer_table_state", s.transferTableState);
     f("network_devices_table_state", s.networkDevicesTableState);
@@ -184,9 +189,12 @@ void Settings::resetView()
     stagingRightCards = d.stagingRightCards;
     stagingTableState.clear();
     serverTableState.clear();
+    serverSplit.clear();
+    serverPreview = d.serverPreview;
     transferLeftCards = transferRightCards = serverLeftCards = serverRightCards = QStringList();
     torrentsLeftCards = torrentsRightCards = networkLeftCards = networkRightCards = QStringList();
     torrentsTableState.clear();
+    torrentSearchTableState.clear();
     lockCards = d.lockCards;
     lockedCards = d.lockedCards;
     panelWidths = d.panelWidths;
@@ -197,7 +205,6 @@ void Settings::resetView()
     dataUnit = d.dataUnit;
     speedUnit = d.speedUnit;
     speedAverageSeconds = d.speedAverageSeconds;
-    showKinds = d.showKinds;
     uploadedRange = d.uploadedRange;
     tableState.clear();
     transferTableState.clear();

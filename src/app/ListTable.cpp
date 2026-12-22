@@ -10,8 +10,12 @@
 #include <QScrollBar>
 #include <QSortFilterProxyModel>
 
-void HoverDelegate::paint(QPainter* p, const QStyleOptionViewItem& o, const QModelIndex& i) const
+void HoverDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& i) const
 {
+    // Rows are selected whole, so no focus frame around the one cell clicked last (a faint box around a word such
+    // as "Deleted" in the Status column, 2026-12-20).
+    QStyleOptionViewItem o(option);
+    o.state &= ~QStyle::State_HasFocus;
     if (i.row() == m_table->hoverRow() && !m_table->selecting()) {
         QColor c = o.palette.color(QPalette::Highlight);
         const bool selected = o.state & QStyle::State_Selected;

@@ -110,14 +110,15 @@ int Channel::count(Status s) const
 int Channel::chosenCount() const
 {
     int n = 0;
-    for (const Video& v : videos) n += v.chosen;
+    for (const Video& v : videos) n += v.chosen && options.includes(v.kind);
     return n;
 }
 
 int Channel::toDownload() const
 {
     int n = 0;
-    for (const Video& v : videos) n += v.chosen && v.status != Status::Done && v.status != Status::Unavailable;
+    for (const Video& v : videos)
+        n += v.chosen && options.includes(v.kind) && v.status != Status::Done && v.status != Status::Unavailable;
     return n;
 }
 
@@ -125,8 +126,43 @@ qint64 Channel::bytesToDownload() const
 {
     qint64 n = 0;
     for (const Video& v : videos)
-        if (v.chosen && v.status != Status::Done && v.status != Status::Unavailable) n += v.bytes;
+        if (v.chosen && options.includes(v.kind) && v.status != Status::Done && v.status != Status::Unavailable) n += v.bytes;
     return n;
+}
+
+int Channel::leftOut(Kind k) const
+{
+    if (options.includes(k)) return 0;
+    int n = 0;
+    for (const Video& v : videos) n += v.kind == k;
+    return n;
+}
+
+int setIncluded(Channel& c, const QStringList& kinds)
+{
+    const ChannelOptions before = c.options;
+    c.options.newKinds = kinds;
+    int n = 0;
+    for (Video& v : c.videos) {
+        const bool was = before.includes(v.kind), now = c.options.includes(v.kind);
+        if (was == now || v.status == Status::Done || v.status == Status::Waiting || v.status == Status::Downloading) continue;
+        bool chosen = v.chosen;
+        if (now && (v.status == Status::None || v.status == Status::Failed)) chosen = true;
+        else if (!now) chosen = false;
+        if (chosen != v.chosen) {
+            v.chosen = chosen;
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool clearStatus(Video& v)
+{
+    if (v.status != Status::Failed && v.status != Status::Unavailable && v.status != Status::Deleted) return false;
+    v.status = Status::None;
+    v.note.clear();
+    return true;
 }
 
 Video* Channel::find(const QString& videoId)
